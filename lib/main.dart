@@ -1,0 +1,430 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:brilliant_ble/brilliant_device.dart';
+import 'package:brilliant_msg/rx/click.dart';
+import 'package:brilliant_msg/rx/tap.dart';
+import 'package:brilliant_msg/tx/code.dart';
+import 'package:brilliant_msg/tx/image_sprite_block.dart';
+import 'package:brilliant_msg/tx/sprite.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:logging/logging.dart';
+import 'package:simple_brilliant_app/brilliant_vision_app.dart';
+import 'package:simple_brilliant_app/simple_brilliant_app.dart';
+
+import 'lens_controller.dart';
+import 'lens_renderer.dart';
+import 'settings.dart';
+import 'settings_page.dart';
+
+// Codici dei messaggi verso gli occhiali (devono coincidere con assets/frame_app.lua)
+const int msgTapSubs = 0x10;
+const int msgClickSubs = 0x11;
+const int msgClear = 0x12;
+const int msgBrightness = 0x13;
+const int msgDisplayPower = 0x14;
+const int msgPosition = 0x15;
+const int msgImageBlock = 0x20;
+
+final _log = Logger('Main');
+
+void main() {
+  Logger.root.level = Level.INFO;
+  Logger.root.onRecord.listen((r) => debugPrint('${r.level.name}: ${r.loggerName}: ${r.message}'));
+  runApp(const LenteApp());
+}
+
+class LenteApp extends StatelessWidget {
+  const LenteApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Lente AI',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        colorSchemeSeed: Colors.teal,
+        useMaterial3: true,
+      ),
+      home: const HomePage(),
+    );
+  }
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+
+  @override
+  State<HomePage> createState() => HomePageState();
+}
+
+/// SimpleFrameAppState gestisce connessione e caricamento dello script Lua,
+/// BrilliantVisionAppState aggiunge lo scatto delle foto e le impostazioni della fotocamera.
+class HomePageState extends State<HomePage>
+    with SimpleFrameAppState, BrilliantVisionAppState
+    implements LensIO {
+  final AppSettings settings = AppSettings();
+  late final LensController lens = LensController(io: this, settings: settings);
+
+  StreamSubscription<int>? _tapSub;
+  StreamSubscription<ClickType>? _clickSub;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    lens.addListener(_onLensChanged);
+    _init();
+  }
+
+  void _onLensChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _init() async {
+    await settings.load();
+    if (mounted) setState(() => _loaded = true);
+    // nel browser del PC si lavora solo col simulatore
+    if (!kIsWeb) {
+      try {
+        await tryScanAndConnectAndStart(andRun: true);
+      } catch (e) {
+        _log.warning('connessione automatica non riuscita: $e');
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    lens.removeListener(_onLensChanged);
+    lens.dispose();
+    _tapSub?.cancel();
+    _clickSub?.cancel();
+    super.dispose();
+  }
+
+  // ------------------------------------------------------------ LensIO
+
+  @override
+  bool get glassesReady => frame != null && currentState == ApplicationState.running;
+
+  @override
+  Future<Uint8List?> capturePhoto() async {
+    // modalità documento: 720x720 alla qualità massima; altrimenti più leggera e veloce
+    resolution = settings.documentMode ? 720 : 512;
+    qualityIndex = settings.documentMode ? 4 : 2;
+    final (bytes, _) = await capture().timeout(const Duration(seconds: 30));
+    return bytes;
+  }
+
+  @override
+  Future<void> showPage(LensPage page) async {
+    final c = settings.effectiveColor;
+    // 2 colori: nero (spento) e il colore del testo scelto
+    final sprite = TxSprite(
+      width: page.width,
+      height: page.height,
+      numColors: 2,
+      paletteData: Uint8List.fromList([0, 0, 0, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF]),
+      pixelData: page.indices,
+    );
+    final block = TxImageSpriteBlock(
+      image: sprite,
+      spriteLineHeight: 20,
+      progressiveRender: false,
+      updatable: false,
+    );
+    if (block.isEmpty) return;
+    await frame!.sendMessage(msgImageBlock, block.pack());
+    for (final line in block.spriteLines) {
+      await frame!.sendMessage(msgImageBlock, line.pack());
+    }
+  }
+
+  @override
+  Future<void> setDisplayOn(bool on) =>
+      frame!.sendMessage(msgDisplayPower, TxCode(value: on ? 1 : 0).pack());
+
+  @override
+  Future<void> clearDisplay() => frame!.sendMessage(msgClear, TxCode(value: 0).pack());
+
+  /// Luminosità e posizione dell'area di testo.
+  Future<void> applyDisplaySettings() async {
+    if (!glassesReady) return;
+    await frame!.sendMessage(msgBrightness, TxCode(value: settings.brightness + 2).pack());
+    final x = settings.posX, y = settings.posY;
+    await frame!.sendMessage(
+        msgPosition, Uint8List.fromList([(x >> 8) & 0xFF, x & 0xFF, (y >> 8) & 0xFF, y & 0xFF]));
+  }
+
+  // ------------------------------------------------ ciclo di vita occhiali
+
+  /// Sostituisce run() di BrilliantVisionAppState per usare la nostra finestra dei tap.
+  @override
+  Future<void> run() async {
+    setState(() => currentState = ApplicationState.running);
+
+    if (frame!.type == BrilliantDeviceType.halo) {
+      await _clickSub?.cancel();
+      _clickSub = RxClick().attach(frame!.dataResponse).listen(onClick);
+      await frame!.sendMessage(msgClickSubs, TxCode(value: 1).pack());
+    } else {
+      await _tapSub?.cancel();
+      _tapSub = RxTap(threshold: Duration(milliseconds: settings.tapWindowMs))
+          .attach(frame!.dataResponse)
+          .listen(onTap);
+      await frame!.sendMessage(msgTapSubs, TxCode(value: 1).pack());
+    }
+    await onRun();
+  }
+
+  @override
+  Future<void> onRun() async {
+    await applyDisplaySettings();
+    await clearDisplay();
+    await setDisplayOn(false); // a riposo il display resta spento
+  }
+
+  @override
+  Future<void> onCancel() async {
+    await _tapSub?.cancel();
+    await _clickSub?.cancel();
+    _tapSub = null;
+    _clickSub = null;
+  }
+
+  @override
+  Future<void> onTap(int taps) => lens.onTaps(taps);
+
+  @override
+  Future<void> onClick(ClickType type) {
+    // Halo: click singolo = 1 tap, doppio = 2, lungo = 3
+    final taps = switch (type) {
+      ClickType.single => 1,
+      ClickType.double => 2,
+      ClickType.long => 3,
+    };
+    return lens.onTaps(taps);
+  }
+
+  // ---------------------------------------------------- foto dal telefono
+
+  Future<void> _photoFromPhone(ImageSource source) async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 1568,
+        maxHeight: 1568,
+        imageQuality: 85,
+      );
+      if (picked == null) return;
+      await lens.addPhoto(await picked.readAsBytes());
+    } catch (e) {
+      _snack('Foto non disponibile: $e');
+    }
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => SettingsPage(settings: settings)),
+    );
+    await applyDisplaySettings();
+    await lens.refreshLayout();
+    if (mounted) setState(() {});
+  }
+
+  // ------------------------------------------------------------------ UI
+
+  String _connectionLabel() {
+    switch (currentState) {
+      case ApplicationState.disconnected:
+        return 'Occhiali non collegati: simulatore attivo';
+      case ApplicationState.scanning:
+        return 'Ricerca occhiali… (dai un tap per svegliarli)';
+      case ApplicationState.connecting:
+        return 'Connessione…';
+      case ApplicationState.connected:
+        return 'Collegati: premi Start';
+      case ApplicationState.starting:
+        return 'Caricamento dell\'app sugli occhiali…';
+      case ApplicationState.ready:
+        return 'Pronti: premi ▶ per avviare';
+      case ApplicationState.running:
+        return 'Occhiali attivi';
+      default:
+        return currentState.name;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Lente AI'),
+        actions: [
+          getBatteryWidget(),
+          IconButton(icon: const Icon(Icons.tune), tooltip: 'Impostazioni', onPressed: _openSettings),
+        ],
+      ),
+      drawer: getCameraDrawer(),
+      body: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          Card(
+            child: ListTile(
+              leading: Icon(glassesReady ? Icons.visibility : Icons.visibility_off),
+              title: Text(_connectionLabel()),
+              subtitle: Text(lens.modeLabel),
+              trailing: Text(settings.provider == LlmProvider.gemini ? 'Gemini' : 'Claude'),
+            ),
+          ),
+          const SizedBox(height: 12),
+          _lensPreview(),
+          const SizedBox(height: 8),
+          _tapButtons(),
+          const SizedBox(height: 12),
+          _photoButtons(),
+          const SizedBox(height: 12),
+          _presetChips(),
+          if (lens.lastError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(lens.lastError!, style: const TextStyle(color: Colors.redAccent)),
+            ),
+          if (lens.lastAnswer.isNotEmpty)
+            Card(
+              margin: const EdgeInsets.only(top: 12),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: SelectableText(lens.lastAnswer),
+              ),
+            ),
+        ],
+      ),
+      floatingActionButton:
+          getFloatingActionButtonWidget(const Icon(Icons.play_arrow), const Icon(Icons.stop)),
+      persistentFooterButtons: getFooterButtonsWidget(),
+    );
+  }
+
+  /// Anteprima di quello che appare sulla lente (640x400).
+  Widget _lensPreview() {
+    final img = lens.preview;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: AspectRatio(
+        aspectRatio: 640 / 400,
+        child: Container(
+          color: Colors.black,
+          child: FittedBox(
+            fit: BoxFit.contain,
+            child: SizedBox(
+              width: 640,
+              height: 400,
+              child: Stack(
+                children: [
+                  if (img != null && lens.displayOn)
+                    Positioned(
+                      left: settings.posX == 0 ? (640 - img.width) / 2 : settings.posX.toDouble(),
+                      top: settings.posY.toDouble(),
+                      child: ColorFiltered(
+                        colorFilter:
+                            ColorFilter.mode(settings.effectiveFlutterColor, BlendMode.modulate),
+                        child: RawImage(
+                          image: img,
+                          width: img.width.toDouble(),
+                          height: img.height.toDouble(),
+                          filterQuality: FilterQuality.none,
+                        ),
+                      ),
+                    ),
+                  if (!lens.displayOn)
+                    const Center(
+                      child: Text('display spento',
+                          style: TextStyle(color: Colors.white24, fontSize: 28)),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tapButtons() {
+    return Row(
+      children: [
+        const Text('Simula: '),
+        for (final n in [1, 2, 3])
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: OutlinedButton(onPressed: () => lens.onTaps(n), child: Text('$n tap')),
+          ),
+      ],
+    );
+  }
+
+  Widget _photoButtons() {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (!kIsWeb)
+          FilledButton.icon(
+            onPressed: () => _photoFromPhone(ImageSource.camera),
+            icon: const Icon(Icons.photo_camera),
+            label: const Text('Foto dal telefono'),
+          ),
+        OutlinedButton.icon(
+          onPressed: () => _photoFromPhone(ImageSource.gallery),
+          icon: const Icon(Icons.photo_library),
+          label: const Text('Galleria'),
+        ),
+        if (lens.cart.isNotEmpty)
+          FilledButton.tonalIcon(
+            onPressed: lens.sendCart,
+            icon: const Icon(Icons.send),
+            label: Text('Invia (${lens.cart.length})'),
+          ),
+      ],
+    );
+  }
+
+  Widget _presetChips() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final e in promptPresets.entries)
+              ChoiceChip(
+                label: Text(e.key),
+                selected: settings.prompt == e.value,
+                onSelected: (_) async {
+                  setState(() => settings.prompt = e.value);
+                  await settings.save();
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text('Prompt: ${settings.prompt}', style: Theme.of(context).textTheme.bodySmall),
+      ],
+    );
+  }
+}

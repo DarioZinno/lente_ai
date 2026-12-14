@@ -1,0 +1,48 @@
+# Build in cloud su Codemagic (piano gratuito: 500 minuti macOS al mese).
+# Produce LenteAI.ipa NON firmata: la firma la fa SideStore sull'iPhone con il tuo Apple ID.
+# Avvio manuale: su codemagic.io, "Start new build" e scegli il workflow "ios-sidestore".
+
+workflows:
+  ios-sidestore:
+    name: iOS per SideStore (non firmata)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Genera la parte iOS del progetto
+        script: |
+          flutter create --platforms=ios --org it.zinno --project-name lente_ai .
+          rm -f test/widget_test.dart
+
+      - name: Permessi Bluetooth e fotocamera, Bluetooth in background
+        script: |
+          PLIST=ios/Runner/Info.plist
+          PB=/usr/libexec/PlistBuddy
+          $PB -c "Add :NSBluetoothAlwaysUsageDescription string 'Serve per collegarsi agli occhiali Frame'" $PLIST || true
+          $PB -c "Add :NSCameraUsageDescription string 'Serve per scattare foto dal telefono'" $PLIST || true
+          $PB -c "Add :NSPhotoLibraryUsageDescription string 'Serve per scegliere foto dalla galleria'" $PLIST || true
+          $PB -c "Add :UIBackgroundModes array" $PLIST || true
+          $PB -c "Add :UIBackgroundModes:0 string bluetooth-central" $PLIST || true
+          $PB -c "Set :CFBundleDisplayName 'Lente AI'" $PLIST || true
+
+      - name: Scarica le dipendenze
+        script: flutter pub get
+
+      - name: Controllo del codice (solo informativo)
+        script: flutter analyze || true
+
+      - name: Compila
+        script: flutter build ios --release --no-codesign
+
+      - name: Crea il file .ipa
+        script: |
+          rm -rf Payload LenteAI.ipa
+          mkdir Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr LenteAI.ipa Payload
+
+    artifacts:
+      - LenteAI.ipa

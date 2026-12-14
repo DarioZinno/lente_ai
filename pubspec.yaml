@@ -1,0 +1,64 @@
+name: lente_ai
+description: "Foto dagli occhiali Brilliant Labs Frame -> LLM -> risposta sulla lente, a blocchi."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  image_picker: ^1.1.2
+  logging: ^1.3.0
+  shared_preferences: ^2.3.2
+  flutter_secure_storage: ^9.2.2
+
+  # SDK Brilliant Labs, fissato a una versione precisa del repository ufficiale
+  # (stessa versione per tutti e tre i pacchetti, così non ci sono incompatibilità)
+  simple_brilliant_app:
+    git:
+      url: https://github.com/brilliantlabsAR/brilliant_sdk.git
+      ref: 88255834e3fb1ea4848dfb4a13b9804460b472e1
+      path: flutter/packages/simple_brilliant_app
+  brilliant_ble:
+    git:
+      url: https://github.com/brilliantlabsAR/brilliant_sdk.git
+      ref: 88255834e3fb1ea4848dfb4a13b9804460b472e1
+      path: flutter/packages/brilliant_ble
+  brilliant_msg:
+    git:
+      url: https://github.com/brilliantlabsAR/brilliant_sdk.git
+      ref: 88255834e3fb1ea4848dfb4a13b9804460b472e1
+      path: flutter/packages/brilliant_msg
+
+dependency_overrides:
+  brilliant_ble:
+    git:
+      url: https://github.com/brilliantlabsAR/brilliant_sdk.git
+      ref: 88255834e3fb1ea4848dfb4a13b9804460b472e1
+      path: flutter/packages/brilliant_ble
+  brilliant_msg:
+    git:
+      url: https://github.com/brilliantlabsAR/brilliant_sdk.git
+      ref: 88255834e3fb1ea4848dfb4a13b9804460b472e1
+      path: flutter/packages/brilliant_msg
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    # librerie Lua standard dell'SDK (vengono caricate sugli occhiali all'avvio)
+    - packages/brilliant_msg/lua/battery.min.lua
+    - packages/brilliant_msg/lua/camera.min.lua
+    - packages/brilliant_msg/lua/code.min.lua
+    - packages/brilliant_msg/lua/data.min.lua
+    - packages/brilliant_msg/lua/plain_text.min.lua
+    - packages/brilliant_msg/lua/image_sprite_block.min.lua
+    # la nostra app che gira sugli occhiali
+    - assets/frame_app.lua

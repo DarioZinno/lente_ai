@@ -1,0 +1,26 @@
+# generati da Flutter
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+pubspec.lock
+
+# cartelle di piattaforma: vengono generate da "flutter create" (in Codemagic o sul tuo PC)
+ios/
+android/
+web/
+windows/
+linux/
+macos/
+test/
+
+# output della build
+Payload/
+*.ipa
+
+# editor
+.idea/
+.vscode/
+*.iml
+.DS_Store

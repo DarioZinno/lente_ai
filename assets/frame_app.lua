@@ -1,0 +1,276 @@
+-- Lente AI: app che gira sugli occhiali Frame.
+-- Fa poche cose: segnala i tap, scatta e invia le foto, mostra le immagini
+-- (pagine di testo disegnate dal telefono), regola luminosità, posizione e accensione del display.
+-- Basata sugli esempi ufficiali vision_api e sprite_viewer del Brilliant SDK.
+
+local data = require('data.min')
+local battery = require('battery.min')
+local camera = require('camera.min')
+local code = require('code.min')
+local plain_text = require('plain_text.min')
+local image_sprite_block = require('image_sprite_block.min')
+
+-- Messaggi telefono -> occhiali (i primi sono gli stessi di BrilliantVisionAppState)
+TEXT_MSG = 0x0a
+CAPTURE_SETTINGS_MSG = 0x0d
+AUTO_EXP_SETTINGS_MSG = 0x0e
+MANUAL_EXP_SETTINGS_MSG = 0x0f
+TAP_SUBS_MSG = 0x10
+CLICK_SUBS_MSG = 0x11
+-- messaggi specifici di Lente AI
+CLEAR_MSG = 0x12
+BRIGHTNESS_MSG = 0x13
+DISPLAY_POWER_MSG = 0x14
+POSITION_MSG = 0x15
+IMAGE_SPRITE_BLOCK_MSG = 0x20
+
+-- Messaggi occhiali -> telefono
+TAP_MSG = 0x09
+CLICK_MSG = 0x0B
+
+local is_frame = frame.HARDWARE_VERSION == 'Frame'
+
+-- posizione della pagina sul display (x = 0 significa centrata)
+local pos_x = 0
+local pos_y = 1
+
+-- posizione: 4 byte, x e y come Uint16
+function parse_position(raw)
+	local p = {}
+	p.x = string.byte(raw, 1) << 8 | string.byte(raw, 2)
+	p.y = string.byte(raw, 3) << 8 | string.byte(raw, 4)
+	return p
+end
+
+local parsers = {}
+parsers[TEXT_MSG] = plain_text.parse_plain_text
+parsers[CAPTURE_SETTINGS_MSG] = camera.parse_capture_settings
+parsers[AUTO_EXP_SETTINGS_MSG] = camera.parse_auto_exp_settings
+parsers[MANUAL_EXP_SETTINGS_MSG] = camera.parse_manual_exp_settings
+parsers[TAP_SUBS_MSG] = code.parse_code
+parsers[CLICK_SUBS_MSG] = code.parse_code
+parsers[CLEAR_MSG] = code.parse_code
+parsers[BRIGHTNESS_MSG] = code.parse_code
+parsers[DISPLAY_POWER_MSG] = code.parse_code
+parsers[POSITION_MSG] = parse_position
+parsers[IMAGE_SPRITE_BLOCK_MSG] = image_sprite_block.parse_image_sprite_block
+
+function handle_tap()
+	local rc, err = pcall(frame.bluetooth.send, string.char(TAP_MSG))
+	if rc == false then print(err) end
+end
+
+-- Halo: single (1), double (2), long (3)
+function handle_click(type)
+	local rc, err = pcall(frame.bluetooth.send, string.char(CLICK_MSG) .. string.char(type))
+	if rc == false then print(err) end
+end
+
+function clear_display()
+	if is_frame then
+		frame.display.text(' ', 1, 1)
+		frame.display.show()
+	else
+		frame.display.clear()
+	end
+end
+
+-- piccolo quadrato nell'angolo come conferma dello scatto (discreto)
+function show_capture_dot()
+	if is_frame then
+		frame.display.bitmap(1, 1, 16, 2, 0, string.rep('\xFF', 32))
+		frame.display.show()
+	end
+end
+
+function set_display_power(on)
+	local rc, err = pcall(frame.display.power_save, not on)
+	if rc == false then print(err) end
+end
+
+-- valore 0..4 dal telefono -> livello -2..2 di Frame
+function set_brightness(value)
+	local rc, err
+	if is_frame then
+		rc, err = pcall(frame.display.set_brightness, value - 2)
+	else
+		rc, err = pcall(frame.display.brightness, (value + 1) * 20)
+	end
+	if rc == false then print(err) end
+end
+
+function print_text(parsed)
+	local i = 0
+	for line in parsed.string:gmatch('([^\n]*)\n?') do
+		if line ~= '' then
+			if is_frame then
+				frame.display.text(line, 1, i * 60 + 1)
+			else
+				frame.display.text(line, 1, i * 20 + 1, 0xFFFFFF)
+			end
+			i = i + 1
+		end
+	end
+	if is_frame then frame.display.show() end
+end
+
+local handlers = {}
+
+handlers[TEXT_MSG] = function(parsed)
+	if parsed.string ~= nil then print_text(parsed) end
+end
+
+handlers[CAPTURE_SETTINGS_MSG] = function(parsed)
+	show_capture_dot()
+	local rc, err
+	if is_frame then
+		rc, err = pcall(camera.capture_and_send, parsed)
+	else
+		rc, err = pcall(camera.capture_and_send, {resolution = 640, quality = parsed.quality})
+	end
+	if rc == false then print(err) end
+end
+
+handlers[AUTO_EXP_SETTINGS_MSG] = function(parsed)
+	if is_frame then
+		local rc, err = pcall(camera.set_auto_exp_settings, parsed)
+		if rc == false then print(err) end
+	end
+end
+
+handlers[MANUAL_EXP_SETTINGS_MSG] = function(parsed)
+	if is_frame then
+		local rc, err = pcall(camera.set_manual_exp_settings, parsed)
+		if rc == false then print(err) end
+	end
+end
+
+handlers[TAP_SUBS_MSG] = function(parsed)
+	if parsed.value == 1 then
+		frame.imu.tap_callback(handle_tap)
+	else
+		frame.imu.tap_callback(nil)
+	end
+end
+
+handlers[CLICK_SUBS_MSG] = function(parsed)
+	if parsed.value == 1 then
+		frame.button.single(function() handle_click(1) end)
+		frame.button.double(function() handle_click(2) end)
+		frame.button.long(function() handle_click(3) end)
+	else
+		frame.button.single(nil)
+		frame.button.double(nil)
+		frame.button.long(nil)
+	end
+end
+
+handlers[CLEAR_MSG] = function(parsed)
+	clear_display()
+end
+
+handlers[BRIGHTNESS_MSG] = function(parsed)
+	set_brightness(parsed.value)
+end
+
+handlers[DISPLAY_POWER_MSG] = function(parsed)
+	set_display_power(parsed.value == 1)
+end
+
+handlers[POSITION_MSG] = function(parsed)
+	pos_x = parsed.x
+	pos_y = math.max(parsed.y, 1)
+end
+
+-- disegna la pagina quando sono arrivate tutte le strisce
+handlers[IMAGE_SPRITE_BLOCK_MSG] = function(isb)
+	if isb == nil or isb.current_sprite_index == 0 then return end
+	if isb.active_sprites < isb.total_sprites then return end
+
+	if is_frame then
+		local width = math.min(isb.width, 640)
+		local x_offset = pos_x
+		if x_offset == 0 then x_offset = (640 - width) // 2 + 1 end
+
+		for index = 1, isb.active_sprites do
+			local spr = isb.sprites[index]
+			if index == 1 then
+				-- la palette porta il colore del testo scelto nell'app
+				image_sprite_block.set_palette(spr.num_colors, spr.palette_data)
+			end
+			local y = pos_y + isb.sprite_line_height * (index - 1)
+			frame.display.bitmap(x_offset, y, spr.width, 2^spr.bpp, 0, spr.pixel_data)
+		end
+		frame.display.show()
+	else
+		-- Halo (non ancora ottimizzato): centrato
+		local width = math.min(isb.width, 256)
+		local x_offset = (256 - width) // 2 + 1
+		for index = 1, isb.active_sprites do
+			local spr = isb.sprites[index]
+			local y = isb.sprite_line_height * (index - 1) + 1
+			frame.display.bitmap(x_offset, y, spr.width, 2^spr.bpp, 0, spr.pixel_data, {palette_data = spr.palette_data})
+		end
+	end
+end
+
+function app_loop()
+	clear_display()
+	local last_batt_update = 0
+	local state = {}
+
+	if not is_frame then
+		frame.camera.power_save(false)
+	end
+
+	print('Lente AI avviata')
+
+	while true do
+		local rc, err = pcall(
+			function()
+				local items = data.process_raw_items()
+
+				for i = 1, #items do
+					local flag = items[i][1]
+					local raw = items[i][2]
+
+					if parsers[flag] == nil then
+						print('Nessun parser per il messaggio: ' .. tostring(flag))
+					else
+						local parsed
+						if flag == IMAGE_SPRITE_BLOCK_MSG then
+							-- messaggio che si accumula: serve lo stato precedente
+							parsed = parsers[flag](raw, state[flag])
+							state[flag] = parsed
+						else
+							parsed = parsers[flag](raw)
+						end
+
+						if handlers[flag] ~= nil then
+							handlers[flag](parsed)
+						end
+					end
+				end
+
+				if is_frame then
+					last_batt_update = battery.send_batt_if_elapsed(last_batt_update, 120)
+					if camera.is_auto_exp then
+						camera.run_auto_exposure()
+					end
+				end
+
+				-- breve pausa: possono arrivare molti dati Bluetooth (le pagine)
+				frame.sleep(0.02)
+			end
+		)
+		if rc == false then
+			-- segnale di interruzione dal telefono: pulisci ed esci
+			print(err)
+			clear_display()
+			frame.sleep(0.04)
+			break
+		end
+	end
+end
+
+app_loop()
