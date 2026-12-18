@@ -6,8 +6,14 @@
 -- Firmware vecchi (prima di v25.008) non hanno frame.HARDWARE_VERSION:
 -- senza questa riga lo script e le librerie dell'SDK credono di girare su Halo
 -- e si bloccano all'avvio (sul display resta "Loading...").
+-- Attenzione: frame.HARDWARE_VERSION impostato da noi resta in memoria finche gli
+-- occhiali non si riavviano, quindi il firmware vecchio si riconosce dalla versione
+-- (es. v24.310.0800) e dalle funzioni della fotocamera, non da quel campo.
+local fw_year, fw_day = tostring(frame.FIRMWARE_VERSION or ''):match('(%d+)%.(%d+)')
 OLD_FIRMWARE = frame.HARDWARE_VERSION == nil
-if OLD_FIRMWARE then frame.HARDWARE_VERSION = 'Frame' end
+	or (fw_year ~= nil and tonumber(fw_year) * 1000 + tonumber(fw_day) < 25008)
+	or frame.camera.image_ready == nil
+if frame.HARDWARE_VERSION == nil then frame.HARDWARE_VERSION = 'Frame' end
 
 -- Mostra un errore direttamente sulla lente, cosi si vede senza un Mac.
 function show_error(msg)
