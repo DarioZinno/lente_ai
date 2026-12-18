@@ -162,7 +162,8 @@ end
 
 -- Scatto per firmware vecchi (prima di v25.008): la fotocamera accetta solo
 -- quality_factor (100/50/25/10) e va svegliata; resolution e pan non esistono.
-local old_quality = {VERY_LOW = 10, LOW = 25, MEDIUM = 50, HIGH = 100, VERY_HIGH = 100}
+-- 50 e il valore predefinito usato da Noa su questi firmware
+local old_quality = {VERY_LOW = 10, LOW = 25, MEDIUM = 50, HIGH = 50, VERY_HIGH = 50}
 
 local function send_photo_data(data)
 	local try_until = frame.time.utc() + 2
@@ -174,20 +175,26 @@ end
 
 -- Questi firmware non dicono quando la foto e pronta: se si legge troppo presto
 -- arriva un'immagine troncata (solo una striscia in alto, il resto grigio).
--- L'FPGA espone pero quanti byte di JPEG ha gia prodotto (registro 0x21):
--- si aspetta che quel numero smetta di crescere, cioe che la compressione sia finita.
-function wait_image_old()
-	if frame.fpga == nil or frame.fpga.read == nil then
-		frame.sleep(2.5)
+-- L'FPGA espone quanti byte di JPEG ha scritto (registro 0x21 = indirizzo + 4).
+-- Finche il sensore non inizia il fotogramma quel numero resta fermo (a 4 o al
+-- valore della foto precedente): quindi si aspetta che CAMBI rispetto a prima
+-- dello scatto, che superi 1 KB e poi che resti fermo per 0,5 s.
+function fpga_image_bytes()
+	local raw = frame.fpga.read(0x21, 2)
+	return (string.byte(raw, 1) << 8) | string.byte(raw, 2)
+end
+
+function wait_image_old(before)
+	if frame.fpga == nil or frame.fpga.read == nil or before == nil then
+		frame.sleep(3)
 		return
 	end
-	frame.sleep(0.3)
-	local last, stable = -1, 0
-	local deadline = frame.time.utc() + 6
+	local last, stable, changed = -1, 0, false
+	local deadline = frame.time.utc() + 8
 	while frame.time.utc() < deadline do
-		local raw = frame.fpga.read(0x21, 2)
-		local n = (string.byte(raw, 1) << 8) | string.byte(raw, 2)
-		if n > 0 and n == last then
+		local n = fpga_image_bytes()
+		if n ~= before then changed = true end
+		if changed and n > 1000 and n == last then
 			stable = stable + 1
 			-- fermo da 0,5 s: la compressione e finita
 			if stable >= 10 then return end
@@ -201,6 +208,11 @@ end
 
 local function capture_and_send_old(args)
 	local settings = { quality_factor = old_quality[args.quality] or 50 }
+	local before = nil
+	if frame.fpga ~= nil and frame.fpga.read ~= nil then
+		local ok_b, b = pcall(fpga_image_bytes)
+		if ok_b then before = b end
+	end
 	local ok, err = pcall(frame.camera.capture, settings)
 	if not ok then
 		-- sveglia la fotocamera solo se dorme davvero: svegliarla sempre
@@ -220,7 +232,7 @@ local function capture_and_send_old(args)
 			frame.sleep(0.005)
 		end
 	else
-		wait_image_old()
+		wait_image_old(before)
 	end
 	local size = math.min(frame.bluetooth.max_length() - 1, 240)
 	while true do
