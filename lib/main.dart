@@ -264,6 +264,51 @@ class HomePageState extends State<HomePage>
     }
   }
 
+  /// Anteprima dell'ultima foto: serve a vedere com'è davvero l'immagine della fotocamera.
+  Widget _lastPhotoCard() {
+    final photo = lens.lastPhoto!;
+    Widget image(BoxFit fit, double? height) => Image.memory(
+          photo,
+          height: height,
+          fit: fit,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('Immagine danneggiata: il telefono non riesce a leggerla.',
+                style: TextStyle(color: Colors.redAccent)),
+          ),
+        );
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Ultima foto · ${lens.lastPhotoInfo}',
+                style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 8),
+            GestureDetector(
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => Scaffold(
+                  appBar: AppBar(title: const Text('Ultima foto')),
+                  backgroundColor: Colors.black,
+                  body: InteractiveViewer(
+                    maxScale: 6,
+                    child: Center(child: image(BoxFit.contain, null)),
+                  ),
+                ),
+              )),
+              child: Center(child: image(BoxFit.contain, 220)),
+            ),
+            const SizedBox(height: 4),
+            Text('Tocca la foto per ingrandirla', style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_loaded) {
@@ -298,6 +343,7 @@ class HomePageState extends State<HomePage>
           _photoButtons(),
           const SizedBox(height: 12),
           _presetChips(),
+          if (lens.lastPhoto != null) _lastPhotoCard(),
           if (lens.lastError != null)
             Padding(
               padding: const EdgeInsets.only(top: 12),

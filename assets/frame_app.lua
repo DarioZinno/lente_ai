@@ -170,8 +170,19 @@ local function send_photo_data(data)
 end
 
 local function capture_and_send_old(args)
-	if frame.camera.wake ~= nil then pcall(frame.camera.wake) end
-	frame.camera.capture { quality_factor = old_quality[args.quality] or 50 }
+	local settings = { quality_factor = old_quality[args.quality] or 50 }
+	local ok, err = pcall(frame.camera.capture, settings)
+	if not ok then
+		-- sveglia la fotocamera solo se dorme davvero: svegliarla sempre
+		-- azzera l'esposizione e la foto viene scura o grigia
+		if string.find(tostring(err), 'asleep', 1, true) and frame.camera.wake ~= nil then
+			frame.camera.wake()
+			frame.sleep(1)
+			frame.camera.capture(settings)
+		else
+			error(err)
+		end
+	end
 	if frame.camera.image_ready ~= nil then
 		local until_t = frame.time.utc() + 5
 		while not frame.camera.image_ready() do
@@ -179,16 +190,14 @@ local function capture_and_send_old(args)
 			frame.sleep(0.005)
 		end
 	else
-		frame.sleep(0.5)
+		-- questi firmware non dicono quando la foto e pronta: se si legge troppo
+		-- presto arriva un'immagine troncata (grigia). Noa aspettava 1,2 s.
+		frame.sleep(1.5)
 	end
 	local size = math.min(frame.bluetooth.max_length() - 1, 240)
 	while true do
-		local data
-		if args.raw and frame.camera.read_raw ~= nil then
-			data = frame.camera.read_raw(size)
-		else
-			data = frame.camera.read(size)
-		end
+		-- sempre JPEG completo, con intestazione (vedi handler)
+		local data = frame.camera.read(size)
 		if data == nil then
 			send_photo_data(string.char(0x08))
 			break
@@ -200,6 +209,10 @@ end
 
 handlers[CAPTURE_SETTINGS_MSG] = function(parsed)
 	show_capture_dot()
+	-- l'app riceve sempre un JPEG completo (RxPhoto con isRaw false): se dagli occhiali
+	-- arrivassero solo i dati senza intestazione, dalla seconda foto in poi
+	-- l'immagine sarebbe illeggibile
+	parsed.raw = false
 	local rc, err
 	if OLD_FIRMWARE then
 		rc, err = pcall(capture_and_send_old, parsed)

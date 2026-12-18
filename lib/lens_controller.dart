@@ -46,6 +46,10 @@ class LensController extends ChangeNotifier {
   String lastAnswer = '';
   String? lastError;
   ui.Image? preview;
+
+  /// Ultima foto ricevuta (dagli occhiali o dal telefono), per controllarla nell'app.
+  Uint8List? lastPhoto;
+  String lastPhotoInfo = '';
   bool displayOn = false;
 
   bool _busy = false;
@@ -121,8 +125,10 @@ class LensController extends ChangeNotifier {
     }
     _busy = true;
     try {
+      final sw = Stopwatch()..start();
       final photo = await io.capturePhoto();
-      if (photo != null) await addPhoto(photo, fromGlasses: true);
+      sw.stop();
+      if (photo != null) await addPhoto(photo, fromGlasses: true, took: sw.elapsed);
     } catch (e) {
       lastError = 'Scatto non riuscito: $e';
     } finally {
@@ -132,7 +138,14 @@ class LensController extends ChangeNotifier {
   }
 
   /// Aggiunge una foto al carrello (dagli occhiali o dal telefono).
-  Future<void> addPhoto(Uint8List jpeg, {bool fromGlasses = false}) async {
+  Future<void> addPhoto(Uint8List jpeg, {bool fromGlasses = false, Duration? took}) async {
+    lastPhoto = jpeg;
+    final t = DateTime.now();
+    final hhmm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}';
+    lastPhotoInfo = '${(jpeg.length / 1024).toStringAsFixed(0)} KB · '
+        '${fromGlasses ? 'occhiali' : 'telefono'}'
+        '${took != null ? ' · ${(took.inMilliseconds / 1000).toStringAsFixed(1)} s' : ''}'
+        ' · $hhmm';
     cart.add(jpeg);
     mode = LensMode.cart;
     lastError = null;
