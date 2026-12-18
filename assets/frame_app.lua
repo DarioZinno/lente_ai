@@ -3,12 +3,42 @@
 -- (pagine di testo disegnate dal telefono), regola luminosità, posizione e accensione del display.
 -- Basata sugli esempi ufficiali vision_api e sprite_viewer del Brilliant SDK.
 
-local data = require('data.min')
-local battery = require('battery.min')
-local camera = require('camera.min')
-local code = require('code.min')
-local plain_text = require('plain_text.min')
-local image_sprite_block = require('image_sprite_block.min')
+-- Firmware vecchi (prima di v25.008) non hanno frame.HARDWARE_VERSION:
+-- senza questa riga lo script e le librerie dell'SDK credono di girare su Halo
+-- e si bloccano all'avvio (sul display resta "Loading...").
+if frame.HARDWARE_VERSION == nil then frame.HARDWARE_VERSION = 'Frame' end
+
+-- Mostra un errore direttamente sulla lente, cosi si vede senza un Mac.
+function show_error(msg)
+	pcall(function()
+		local text = 'ERR ' .. tostring(msg)
+		frame.display.text(' ', 1, 1)
+		local y = 1
+		for i = 1, #text, 24 do
+			frame.display.text(string.sub(text, i, i + 23), 1, y)
+			y = y + 50
+			if y > 360 then break end
+		end
+		frame.display.show()
+	end)
+	print(msg)
+end
+
+local function load_lib(name)
+	local ok, lib = pcall(require, name)
+	if not ok then
+		show_error(name .. ': ' .. tostring(lib))
+		error(lib)
+	end
+	return lib
+end
+
+local data = load_lib('data.min')
+local battery = load_lib('battery.min')
+local camera = load_lib('camera.min')
+local code = load_lib('code.min')
+local plain_text = load_lib('plain_text.min')
+local image_sprite_block = load_lib('image_sprite_block.min')
 
 -- Messaggi telefono -> occhiali (i primi sono gli stessi di BrilliantVisionAppState)
 TEXT_MSG = 0x0a
@@ -28,7 +58,7 @@ IMAGE_SPRITE_BLOCK_MSG = 0x20
 TAP_MSG = 0x09
 CLICK_MSG = 0x0B
 
-local is_frame = frame.HARDWARE_VERSION == 'Frame'
+local is_frame = string.sub(frame.HARDWARE_VERSION, 1, 5) == 'Frame'
 
 -- posizione della pagina sul display (x = 0 significa centrata)
 local pos_x = 0
@@ -264,13 +294,19 @@ function app_loop()
 			end
 		)
 		if rc == false then
-			-- segnale di interruzione dal telefono: pulisci ed esci
-			print(err)
-			clear_display()
+			if string.find(tostring(err), 'break signal', 1, true) then
+				-- il telefono ha chiesto di fermare l'app: pulisci ed esci
+				clear_display()
+			else
+				-- errore vero: mostralo sulla lente cosi si capisce cosa non va
+				show_error(err)
+			end
 			frame.sleep(0.04)
 			break
 		end
 	end
 end
 
-app_loop()
+-- se qualcosa va storto all'avvio, l'errore compare sulla lente invece di "Loading..."
+local ok, err = pcall(app_loop)
+if not ok and not string.find(tostring(err), 'break signal', 1, true) then show_error(err) end
