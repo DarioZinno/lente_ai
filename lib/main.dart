@@ -220,6 +220,17 @@ class HomePageState extends State<HomePage>
 
   @override
   Future<void> onRun() async {
+    // esposizione automatica più chiara per i fogli (l'SDK usa 0.1: carta grigio scuro).
+    // Sui firmware vecchi lo script usa i suoi valori e ignora questo messaggio.
+    if (frame!.type == BrilliantDeviceType.frame) {
+      try {
+        meteringIndex = 1; // CENTER_WEIGHTED
+        exposure = settings.photoExposure;
+        await updateAutoExpSettings();
+      } catch (e) {
+        _log.fine('Impostazioni di esposizione non inviate: $e');
+      }
+    }
     await applyDisplaySettings();
     await clearDisplay();
     await setDisplayOn(false); // a riposo il display resta spento

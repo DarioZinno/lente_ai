@@ -10,6 +10,8 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.2
+  # stessa versione usata da brilliant_msg: elaborazione delle foto dei documenti
+  image: ^4.5.2
   image_picker: ^1.1.2
   logging: ^1.3.0
   shared_preferences: ^2.3.2

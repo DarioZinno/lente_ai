@@ -7,6 +7,7 @@ import 'package:logging/logging.dart';
 
 import 'lens_renderer.dart';
 import 'llm_client.dart';
+import 'photo_processing.dart';
 import 'settings.dart';
 
 final _log = Logger('LensController');
@@ -146,13 +147,21 @@ class LensController extends ChangeNotifier {
   }
 
   /// Aggiunge una foto al carrello (dagli occhiali o dal telefono).
-  Future<void> addPhoto(Uint8List jpeg, {bool fromGlasses = false, Duration? took}) async {
+  Future<void> addPhoto(Uint8List original, {bool fromGlasses = false, Duration? took}) async {
+    var jpeg = original;
+    final improve = fromGlasses && settings.enhancePhotos;
+    if (fromGlasses && (improve || settings.photoRotation % 360 != 0)) {
+      // fuori dal thread dell'interfaccia: decodifica e filtri richiedono un attimo
+      jpeg = await compute(
+          processPhoto, PhotoJob(original, rotation: settings.photoRotation, enhance: improve));
+    }
     lastPhoto = jpeg;
     final t = DateTime.now();
     final hhmm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}';
     lastPhotoInfo = '${(jpeg.length / 1024).toStringAsFixed(0)} KB · '
         '${fromGlasses ? 'occhiali' : 'telefono'}'
         '${took != null ? ' · ${(took.inMilliseconds / 1000).toStringAsFixed(1)} s' : ''}'
+        '${improve ? ' · migliorata' : ''}'
         ' · $hhmm';
     cart.add(jpeg);
     mode = LensMode.cart;

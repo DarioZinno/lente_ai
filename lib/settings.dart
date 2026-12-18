@@ -49,6 +49,9 @@ class AppSettings {
   int tapWindowMs = 350; // finestra per contare i tap
   int sleepSeconds = 15; // spegnimento display in lettura (0 = mai)
   bool documentMode = true; // foto 720x720 qualità massima
+  bool enhancePhotos = true; // bianco e nero + contrasto + nitidezza prima dell'invio
+  double photoExposure = 0.3; // luminosità obiettivo dell'esposizione automatica (firmware nuovi)
+  int photoRotation = 0; // rotazione in più delle foto degli occhiali: 0, 90, 180, 270
 
   /// Colore del testo già scalato per l'intensità.
   int get effectiveColor {
@@ -79,6 +82,9 @@ class AppSettings {
         'tapWindowMs': tapWindowMs,
         'sleepSeconds': sleepSeconds,
         'documentMode': documentMode,
+        'enhancePhotos': enhancePhotos,
+        'photoExposure': photoExposure,
+        'photoRotation': photoRotation,
       };
 
   void _fromJson(Map<String, dynamic> j) {
@@ -98,6 +104,9 @@ class AppSettings {
     tapWindowMs = j['tapWindowMs'] ?? tapWindowMs;
     sleepSeconds = j['sleepSeconds'] ?? sleepSeconds;
     documentMode = j['documentMode'] ?? documentMode;
+    enhancePhotos = j['enhancePhotos'] ?? enhancePhotos;
+    photoExposure = (j['photoExposure'] ?? photoExposure).toDouble();
+    photoRotation = j['photoRotation'] ?? photoRotation;
   }
 
   Future<void> load() async {
