@@ -162,6 +162,8 @@ class _SettingsPageState extends State<SettingsPage> {
           const Text('Più alto = foto più chiare. Si applica alla prossima connessione '
               '(serve il firmware aggiornato).',
               style: TextStyle(fontSize: 12, color: Colors.white54)),
+          _slider('Scatti per foto (tiene il più nitido)', s.burstCount.toDouble(), 1, 3, 2,
+              (v) => v.round() == 1 ? '1 (più veloce)' : '${v.round()}', (v) => s.burstCount = v.round()),
           _slider('Rotazione delle foto degli occhiali', s.photoRotation.toDouble(), 0, 270, 3,
               (v) => '${v.round()}°', (v) => s.photoRotation = v.round()),
           _slider('Spegnimento display in lettura', s.sleepSeconds.toDouble(), 0, 60, 12,

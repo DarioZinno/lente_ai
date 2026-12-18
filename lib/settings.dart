@@ -52,6 +52,7 @@ class AppSettings {
   bool enhancePhotos = true; // bianco e nero + contrasto + nitidezza prima dell'invio
   double photoExposure = 0.3; // luminosità obiettivo dell'esposizione automatica (firmware nuovi)
   int photoRotation = 0; // rotazione in più delle foto degli occhiali: 0, 90, 180, 270
+  int burstCount = 3; // scatti per foto in modalità documento: si tiene il più nitido
 
   /// Colore del testo già scalato per l'intensità.
   int get effectiveColor {
@@ -85,6 +86,7 @@ class AppSettings {
         'enhancePhotos': enhancePhotos,
         'photoExposure': photoExposure,
         'photoRotation': photoRotation,
+        'burstCount': burstCount,
       };
 
   void _fromJson(Map<String, dynamic> j) {
@@ -107,6 +109,7 @@ class AppSettings {
     enhancePhotos = j['enhancePhotos'] ?? enhancePhotos;
     photoExposure = (j['photoExposure'] ?? photoExposure).toDouble();
     photoRotation = j['photoRotation'] ?? photoRotation;
+    burstCount = j['burstCount'] ?? burstCount;
   }
 
   Future<void> load() async {

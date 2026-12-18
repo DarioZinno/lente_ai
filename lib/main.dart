@@ -15,6 +15,7 @@ import 'package:simple_brilliant_app/brilliant_vision_app.dart';
 import 'package:simple_brilliant_app/simple_brilliant_app.dart';
 
 import 'firmware_updater.dart';
+import 'photo_processing.dart';
 import 'lens_controller.dart';
 import 'lens_renderer.dart';
 import 'settings.dart';
@@ -123,8 +124,21 @@ class HomePageState extends State<HomePage>
     // modalità documento: 720x720 alla qualità massima; altrimenti più leggera e veloce
     resolution = settings.documentMode ? 720 : 512;
     qualityIndex = settings.documentMode ? 4 : 2;
-    final (bytes, _) = await capture().timeout(const Duration(seconds: 30));
-    return bytes;
+    // per i documenti: piccola raffica e si tiene lo scatto più nitido (meno mosso)
+    final shots = settings.documentMode ? settings.burstCount.clamp(1, 3).toInt() : 1;
+    Uint8List? best;
+    var bestScore = -1.0;
+    for (var i = 0; i < shots; i++) {
+      final (bytes, _) = await capture().timeout(const Duration(seconds: 30));
+      if (shots == 1) return bytes;
+      final score = await compute(photoSharpness, bytes);
+      _log.fine('scatto ${i + 1}/$shots: nitidezza ${score.toStringAsFixed(1)}');
+      if (score > bestScore) {
+        bestScore = score;
+        best = bytes;
+      }
+    }
+    return best;
   }
 
   @override
@@ -226,6 +240,10 @@ class HomePageState extends State<HomePage>
       try {
         meteringIndex = 1; // CENTER_WEIGHTED
         exposure = settings.photoExposure;
+        // meno tempo di esposizione e un po' più di guadagno: meno foto mosse quando si
+        // muove la testa (l'SDK permette esposizioni lunghissime, 16383 righe)
+        shutterLimit = 3072;
+        analogGainLimit = 48;
         await updateAutoExpSettings();
       } catch (e) {
         _log.fine('Impostazioni di esposizione non inviate: $e');

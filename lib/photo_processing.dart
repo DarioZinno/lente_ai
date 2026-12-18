@@ -68,3 +68,34 @@ Uint8List processPhoto(PhotoJob job) {
     return job.jpeg;
   }
 }
+
+/// Nitidezza di una foto: varianza del laplaciano sulla parte centrale (dove di solito
+/// c'è il foglio). Più alta = più nitida. Serve a tenere lo scatto meno mosso di una raffica.
+double photoSharpness(Uint8List jpeg) {
+  try {
+    final decoded = img.decodeJpg(jpeg);
+    if (decoded == null) return 0;
+    final g = img.grayscale(decoded);
+    final x0 = g.width ~/ 5, x1 = g.width - g.width ~/ 5;
+    final y0 = g.height ~/ 5, y1 = g.height - g.height ~/ 5;
+    double sum = 0, sumSq = 0;
+    var n = 0;
+    for (var y = y0 + 1; y < y1 - 1; y++) {
+      for (var x = x0 + 1; x < x1 - 1; x++) {
+        final lap = 4 * g.getPixel(x, y).r -
+            g.getPixel(x - 1, y).r -
+            g.getPixel(x + 1, y).r -
+            g.getPixel(x, y - 1).r -
+            g.getPixel(x, y + 1).r;
+        sum += lap;
+        sumSq += lap * lap;
+        n++;
+      }
+    }
+    if (n == 0) return 0;
+    final mean = sum / n;
+    return sumSq / n - mean * mean;
+  } catch (_) {
+    return 0;
+  }
+}
