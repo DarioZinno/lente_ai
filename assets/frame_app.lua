@@ -178,7 +178,7 @@ end
 -- L'FPGA espone quanti byte di JPEG ha scritto (registro 0x21 = indirizzo + 4).
 -- Finche il sensore non inizia il fotogramma quel numero resta fermo (a 4 o al
 -- valore della foto precedente): quindi si aspetta che CAMBI rispetto a prima
--- dello scatto, che superi 1 KB e poi che resti fermo per 0,5 s.
+-- dello scatto, che superi 1 KB e poi che resti fermo per 1 s (massimo 10 s).
 function fpga_image_bytes()
 	local raw = frame.fpga.read(0x21, 2)
 	return (string.byte(raw, 1) << 8) | string.byte(raw, 2)
@@ -186,18 +186,20 @@ end
 
 function wait_image_old(before)
 	if frame.fpga == nil or frame.fpga.read == nil or before == nil then
-		frame.sleep(3)
+		frame.sleep(5)
 		return
 	end
+	local started = frame.time.utc()
 	local last, stable, changed = -1, 0, false
-	local deadline = frame.time.utc() + 8
+	local deadline = started + 10
 	while frame.time.utc() < deadline do
 		local n = fpga_image_bytes()
 		if n ~= before then changed = true end
 		if changed and n > 1000 and n == last then
 			stable = stable + 1
-			-- fermo da 0,5 s: la compressione e finita
-			if stable >= 10 then return end
+			-- fermo da 1 s e almeno 2,5 s dallo scatto: la compressione e finita.
+			-- Meglio qualche secondo in piu che una foto troncata.
+			if stable >= 20 and frame.time.utc() - started >= 2.5 then return end
 		else
 			stable = 0
 		end
