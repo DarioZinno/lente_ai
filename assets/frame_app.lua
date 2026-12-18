@@ -6,7 +6,8 @@
 -- Firmware vecchi (prima di v25.008) non hanno frame.HARDWARE_VERSION:
 -- senza questa riga lo script e le librerie dell'SDK credono di girare su Halo
 -- e si bloccano all'avvio (sul display resta "Loading...").
-if frame.HARDWARE_VERSION == nil then frame.HARDWARE_VERSION = 'Frame' end
+OLD_FIRMWARE = frame.HARDWARE_VERSION == nil
+if OLD_FIRMWARE then frame.HARDWARE_VERSION = 'Frame' end
 
 -- Mostra un errore direttamente sulla lente, cosi si vede senza un Mac.
 function show_error(msg)
@@ -150,15 +151,59 @@ handlers[TEXT_MSG] = function(parsed)
 	if parsed.string ~= nil then print_text(parsed) end
 end
 
+-- Scatto per firmware vecchi (prima di v25.008): la fotocamera accetta solo
+-- quality_factor (100/50/25/10) e va svegliata; resolution e pan non esistono.
+local old_quality = {VERY_LOW = 10, LOW = 25, MEDIUM = 50, HIGH = 100, VERY_HIGH = 100}
+
+local function send_photo_data(data)
+	local try_until = frame.time.utc() + 2
+	while frame.time.utc() < try_until do
+		if pcall(frame.bluetooth.send, data) then return end
+	end
+	error('invio foto fallito')
+end
+
+local function capture_and_send_old(args)
+	if frame.camera.wake ~= nil then pcall(frame.camera.wake) end
+	frame.camera.capture { quality_factor = old_quality[args.quality] or 50 }
+	if frame.camera.image_ready ~= nil then
+		local until_t = frame.time.utc() + 5
+		while not frame.camera.image_ready() do
+			if frame.time.utc() > until_t then error('foto non pronta dopo 5 s') end
+			frame.sleep(0.005)
+		end
+	else
+		frame.sleep(0.5)
+	end
+	local size = math.min(frame.bluetooth.max_length() - 1, 240)
+	while true do
+		local data
+		if args.raw and frame.camera.read_raw ~= nil then
+			data = frame.camera.read_raw(size)
+		else
+			data = frame.camera.read(size)
+		end
+		if data == nil then
+			send_photo_data(string.char(0x08))
+			break
+		elseif data ~= '' then
+			send_photo_data(string.char(0x07) .. data)
+		end
+	end
+end
+
 handlers[CAPTURE_SETTINGS_MSG] = function(parsed)
 	show_capture_dot()
 	local rc, err
-	if is_frame then
+	if OLD_FIRMWARE then
+		rc, err = pcall(capture_and_send_old, parsed)
+	elseif is_frame then
 		rc, err = pcall(camera.capture_and_send, parsed)
 	else
 		rc, err = pcall(camera.capture_and_send, {resolution = 640, quality = parsed.quality})
 	end
-	if rc == false then print(err) end
+	-- se lo scatto fallisce, il motivo compare sulla lente
+	if rc == false then show_error('foto: ' .. tostring(err)) end
 end
 
 handlers[AUTO_EXP_SETTINGS_MSG] = function(parsed)
