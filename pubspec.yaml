@@ -62,3 +62,5 @@ flutter:
     - packages/brilliant_msg/lua/image_sprite_block.min.lua
     # la nostra app che gira sugli occhiali
     - assets/frame_app.lua
+    # firmware ufficiale Brilliant per l'aggiornamento dall'app (frame-codebase v25.278.1113)
+    - assets/firmware/frame-firmware-v25.278.1113.zip

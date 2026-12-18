@@ -401,7 +401,12 @@ function app_loop()
 							last_auto_exp = now
 						end
 					elseif camera.is_auto_exp then
-						camera.run_auto_exposure()
+						-- firmware nuovi: come l'esempio ufficiale vision_api, 10 volte al secondo
+						local now = frame.time.utc()
+						if now - last_auto_exp > 0.1 then
+							camera.run_auto_exposure()
+							last_auto_exp = now
+						end
 					end
 				end
 

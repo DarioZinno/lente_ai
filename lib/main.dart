@@ -14,6 +14,7 @@ import 'package:logging/logging.dart';
 import 'package:simple_brilliant_app/brilliant_vision_app.dart';
 import 'package:simple_brilliant_app/simple_brilliant_app.dart';
 
+import 'firmware_updater.dart';
 import 'lens_controller.dart';
 import 'lens_renderer.dart';
 import 'settings.dart';
@@ -73,6 +74,11 @@ class HomePageState extends State<HomePage>
   StreamSubscription<ClickType>? _clickSub;
   bool _loaded = false;
 
+  /// Versione del firmware letta al collegamento (es. v24.241.0836).
+  String? firmwareVersion;
+  bool _fwBusy = false;
+  FirmwareStatus? _fwStatus;
+
   @override
   void initState() {
     super.initState();
@@ -109,7 +115,8 @@ class HomePageState extends State<HomePage>
   // ------------------------------------------------------------ LensIO
 
   @override
-  bool get glassesReady => frame != null && currentState == ApplicationState.running;
+  bool get glassesReady =>
+      !_fwBusy && frame != null && currentState == ApplicationState.running;
 
   @override
   Future<Uint8List?> capturePhoto() async {
@@ -177,6 +184,17 @@ class HomePageState extends State<HomePage>
       );
     } catch (e) {
       _log.warning('Pulizia degli script precedenti non riuscita: $e');
+    }
+    try {
+      final v = await frame!
+          .sendString('print(frame.FIRMWARE_VERSION)', awaitResponse: true)
+          .timeout(const Duration(seconds: 2));
+      if (v != null && firmwareNumber(v) != null) {
+        firmwareVersion = v.trim();
+        if (mounted) setState(() {});
+      }
+    } catch (e) {
+      _log.fine('Versione firmware non letta: $e');
     }
     await super.startApplication();
   }
@@ -283,6 +301,127 @@ class HomePageState extends State<HomePage>
     }
   }
 
+  // ------------------------------------------------ firmware degli occhiali
+
+  Widget _firmwareCard() {
+    final fw = firmwareVersion;
+    final upToDate = fw != null && !firmwareNeedsUpdate(fw);
+    final status = _fwStatus;
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Firmware degli occhiali', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(fw == null
+                ? 'Versione non letta: collega gli occhiali. Incluso nell\'app: $kFirmwareVersion'
+                : upToDate
+                    ? 'Installato: $fw (aggiornato)'
+                    : 'Installato: $fw · disponibile: $kFirmwareVersion'),
+            if (status != null) ...[
+              const SizedBox(height: 8),
+              Text(status.message),
+              if (status.progress != null || _fwBusy) ...[
+                const SizedBox(height: 6),
+                LinearProgressIndicator(value: status.progress),
+              ],
+            ],
+            if (!upToDate) ...[
+              const SizedBox(height: 8),
+              FilledButton.tonal(
+                onPressed: _fwBusy ? null : _confirmFirmwareUpdate,
+                child: Text(_fwBusy
+                    ? 'Aggiornamento in corso…'
+                    : fw == null
+                        ? 'Aggiorna o riprendi l\'aggiornamento'
+                        : 'Aggiorna a $kFirmwareVersion'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmFirmwareUpdate() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Aggiornare il firmware?'),
+        content: Text(
+          'Verrà installato il firmware ufficiale Brilliant $kFirmwareVersion, '
+          'incluso nell\'app. Serve per le foto a 720×720, il bilanciamento del bianco '
+          'automatico e un\'esposizione migliore.\n\n'
+          'Prima di iniziare:\n'
+          '• batteria degli occhiali almeno al 50%;\n'
+          '• occhiali fuori dal cradle e svegli (un tap);\n'
+          '• tieni il telefono vicino, Lente AI aperta e lo schermo acceso fino alla fine '
+          '(circa 2–4 minuti).\n\n'
+          'Quando la barra inizia a salire puoi rimettere gli occhiali sul cradle. '
+          'Se si interrompe non si rompe nulla: gli occhiali restano in modalità '
+          'aggiornamento e basta premere di nuovo il pulsante.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annulla')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Aggiorna')),
+        ],
+      ),
+    );
+    if (ok == true) await _runFirmwareUpdate();
+  }
+
+  Future<void> _runFirmwareUpdate() async {
+    setState(() {
+      _fwBusy = true;
+      _fwStatus = const FirmwareStatus('Avvio…');
+    });
+    await _tapSub?.cancel();
+    await _clickSub?.cancel();
+    _tapSub = null;
+    _clickSub = null;
+
+    final connected = currentState != ApplicationState.disconnected ? frame : null;
+    try {
+      await for (final s in FirmwareUpdater().run(connected)) {
+        if (mounted) setState(() => _fwStatus = s);
+      }
+      if (mounted) {
+        setState(() => _fwStatus =
+            const FirmwareStatus('Fatto! Ricollego gli occhiali…', progress: 1, done: true));
+      }
+      firmwareVersion = null;
+      // il dispositivo di prima può essere il bootloader: si riparte con una ricerca nuova
+      frame = null;
+      currentState = ApplicationState.disconnected;
+      _fwBusy = false;
+      await Future.delayed(const Duration(seconds: 6));
+      await tryScanAndConnectAndStart(andRun: true);
+      if (mounted) {
+        setState(() => _fwStatus = FirmwareStatus(firmwareVersion != null
+            ? 'Aggiornamento completato: ora c\'è $firmwareVersion.'
+            : 'Aggiornamento completato. Se gli occhiali non si ricollegano, dai un tap '
+                'e premi Connect; se non bastasse, in Impostazioni > Bluetooth dimentica '
+                '"Frame" e riaccoppiali.'));
+      }
+    } catch (e) {
+      _log.warning('Aggiornamento firmware non riuscito: $e');
+      frame = null;
+      currentState = ApplicationState.disconnected;
+      if (mounted) {
+        setState(() => _fwStatus = FirmwareStatus(
+            'Aggiornamento non riuscito: $e\n'
+            'Non è grave: se gli occhiali mostrano "Frame Update" stanno aspettando il firmware. '
+            'Tienili vicini e premi di nuovo il pulsante.'));
+      }
+    } finally {
+      _fwBusy = false;
+      if (mounted) setState(() {});
+    }
+  }
+
   /// Anteprima dell'ultima foto: serve a vedere com'è davvero l'immagine della fotocamera.
   Widget _lastPhotoCard() {
     final photo = lens.lastPhoto!;
@@ -377,6 +516,7 @@ class HomePageState extends State<HomePage>
                 child: SelectableText(lens.lastAnswer),
               ),
             ),
+          if (!kIsWeb) _firmwareCard(),
         ],
       ),
       floatingActionButton:
