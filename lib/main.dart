@@ -162,6 +162,25 @@ class HomePageState extends State<HomePage>
 
   // ------------------------------------------------ ciclo di vita occhiali
 
+  /// Lua ricorda gli script gia caricati (package.loaded) finche gli occhiali non si
+  /// riavviano: senza questo, al secondo collegamento require("frame_app") non fa
+  /// niente e sulla lente resta "Loading...". Qui li dimentichiamo prima di ricaricarli.
+  @override
+  Future<void> startApplication() async {
+    try {
+      await frame!.sendBreakSignal();
+      await Future.delayed(const Duration(milliseconds: 500));
+      await frame!.sendString(
+        "for _,m in ipairs({'frame_app','data.min','battery.min','camera.min','code.min',"
+        "'plain_text.min','image_sprite_block.min'}) do package.loaded[m]=nil end;print(0)",
+        awaitResponse: true,
+      );
+    } catch (e) {
+      _log.warning('Pulizia degli script precedenti non riuscita: $e');
+    }
+    await super.startApplication();
+  }
+
   /// Sostituisce run() di BrilliantVisionAppState per usare la nostra finestra dei tap.
   @override
   Future<void> run() async {
