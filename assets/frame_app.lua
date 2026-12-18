@@ -14,6 +14,9 @@ OLD_FIRMWARE = frame.HARDWARE_VERSION == nil
 	or (fw_year ~= nil and tonumber(fw_year) * 1000 + tonumber(fw_day) < 25008)
 	or frame.camera.image_ready == nil
 if frame.HARDWARE_VERSION == nil then frame.HARDWARE_VERSION = 'Frame' end
+-- luminosita obiettivo dell'esposizione automatica sui firmware vecchi (Noa usava -0.5;
+-- piu basso = foto piu scura, utile per fogli bianchi)
+OLD_EXPOSURE = -0.5
 
 -- Mostra un errore direttamente sulla lente, cosi si vede senza un Mac.
 function show_error(msg)
@@ -311,6 +314,7 @@ end
 function app_loop()
 	clear_display()
 	local last_batt_update = 0
+	local last_auto_exp = 0
 	local state = {}
 
 	if not is_frame then
@@ -348,7 +352,16 @@ function app_loop()
 
 				if is_frame then
 					last_batt_update = battery.send_batt_if_elapsed(last_batt_update, 120)
-					if camera.is_auto_exp then
+					if OLD_FIRMWARE then
+						-- firmware vecchi: l'esposizione automatica usa un'altra scala (-2..2)
+						-- e va chiamata ogni 0,1 s, come faceva Noa. Chiamata 50 volte al
+						-- secondo con i valori dei firmware nuovi, la foto esce tutta bianca.
+						local now = frame.time.utc()
+						if now - last_auto_exp > 0.1 then
+							frame.camera.auto { metering = 'CENTER_WEIGHTED', exposure = OLD_EXPOSURE }
+							last_auto_exp = now
+						end
+					elseif camera.is_auto_exp then
 						camera.run_auto_exposure()
 					end
 				end
