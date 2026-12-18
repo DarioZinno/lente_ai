@@ -172,6 +172,33 @@ local function send_photo_data(data)
 	error('invio foto fallito')
 end
 
+-- Questi firmware non dicono quando la foto e pronta: se si legge troppo presto
+-- arriva un'immagine troncata (solo una striscia in alto, il resto grigio).
+-- L'FPGA espone pero quanti byte di JPEG ha gia prodotto (registro 0x21):
+-- si aspetta che quel numero smetta di crescere, cioe che la compressione sia finita.
+function wait_image_old()
+	if frame.fpga == nil or frame.fpga.read == nil then
+		frame.sleep(2.5)
+		return
+	end
+	frame.sleep(0.3)
+	local last, stable = -1, 0
+	local deadline = frame.time.utc() + 6
+	while frame.time.utc() < deadline do
+		local raw = frame.fpga.read(0x21, 2)
+		local n = (string.byte(raw, 1) << 8) | string.byte(raw, 2)
+		if n > 0 and n == last then
+			stable = stable + 1
+			-- fermo da 0,5 s: la compressione e finita
+			if stable >= 10 then return end
+		else
+			stable = 0
+		end
+		last = n
+		frame.sleep(0.05)
+	end
+end
+
 local function capture_and_send_old(args)
 	local settings = { quality_factor = old_quality[args.quality] or 50 }
 	local ok, err = pcall(frame.camera.capture, settings)
@@ -193,9 +220,7 @@ local function capture_and_send_old(args)
 			frame.sleep(0.005)
 		end
 	else
-		-- questi firmware non dicono quando la foto e pronta: se si legge troppo
-		-- presto arriva un'immagine troncata (grigia). Noa aspettava 1,2 s.
-		frame.sleep(1.5)
+		wait_image_old()
 	end
 	local size = math.min(frame.bluetooth.max_length() - 1, 240)
 	while true do
