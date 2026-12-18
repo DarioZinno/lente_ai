@@ -350,7 +350,8 @@ class HomePageState extends State<HomePage>
             child: ListTile(
               leading: Icon(glassesReady ? Icons.visibility : Icons.visibility_off),
               title: Text(_connectionLabel()),
-              subtitle: Text(lens.modeLabel),
+              subtitle: Text('${lens.modeLabel}\n${lens.lastTapInfo}'),
+              isThreeLine: true,
               trailing: Text(settings.provider == LlmProvider.gemini ? 'Gemini' : 'Claude'),
             ),
           ),

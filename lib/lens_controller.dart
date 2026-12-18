@@ -78,8 +78,16 @@ class LensController extends ChangeNotifier {
 
   // ---------------------------------------------------------------- gesti
 
+  /// Ultimo gesto ricevuto, mostrato nell'app: serve a capire se gli occhiali sentono i tap.
+  String lastTapInfo = 'nessun tap ricevuto';
+
   Future<void> onTaps(int taps) async {
     _log.fine('taps: $taps in $mode');
+    final t = DateTime.now();
+    lastTapInfo = 'ultimo gesto: $taps tap alle '
+        '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}'
+        '${_busy ? ' (ignorato: occupato)' : ''}';
+    notifyListeners();
     if (_busy) return; // sta già inviando qualcosa agli occhiali
 
     // risveglio: in lettura col display spento, qualsiasi tap riaccende lo stesso blocco
