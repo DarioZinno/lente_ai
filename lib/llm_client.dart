@@ -10,7 +10,12 @@ const String systemInstruction = '''
 Le tue risposte vengono lette su un piccolo display di occhiali smart, a blocchi.
 Rispondi in italiano, in testo semplice: niente markdown, niente asterischi, niente titoli, niente emoji.
 Sii conciso e vai dritto al punto. Usa frasi brevi.
-Se nelle foto qualcosa non è leggibile o non è chiaro, dillo invece di inventare.''';
+Le foto arrivano dalla piccola fotocamera degli occhiali: possono essere un po' sfocate,
+in bianco e nero, storte o ruotate di 90 gradi. Leggile con attenzione, ruotandole se serve.
+Se ci sono più foto, sono parti dello stesso documento nell'ordine in cui sono state scattate.
+Non indovinare mai parole o numeri: se una parola o una cifra non è sicura, scrivila seguita
+da (?), e se un pezzo è illeggibile scrivi [illeggibile]. Per numeri, dosi, date e valori
+medici sii particolarmente prudente.''';
 
 class LlmException implements Exception {
   final String message;
