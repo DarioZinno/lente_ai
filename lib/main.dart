@@ -301,10 +301,11 @@ class HomePageState extends State<HomePage>
         exposure = settings.photoExposure.clamp(0.2, 0.8).toDouble();
         exposureSpeed = 0.5;
         // Prima allunga il tempo (fino a 3072 righe, circa 130 ms: gli occhiali aspettano
-        // la testa ferma) e solo dopo alza il guadagno, fino a 4x (64): il guadagno alto
-        // porta il rumore "a righe" del sensore.
+        // la testa ferma) e solo dopo alza il guadagno, fino a 8x (128; 16 = 1x).
+        // Con poca luce è meglio amplificare sul sensore, prima della compressione JPEG,
+        // che schiarire dopo una foto scura: il rumore "a righe" lo toglie il telefono.
         shutterLimit = 3072;
-        analogGainLimit = 64;
+        analogGainLimit = 128;
         await updateAutoExpSettings();
       } catch (e) {
         _log.fine('Impostazioni di esposizione non inviate: $e');

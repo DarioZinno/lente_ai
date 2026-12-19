@@ -177,7 +177,7 @@ _Plane _destripe(_Plane p) {
         c++;
       }
     }
-    final off = (med[y] - sum / c).clamp(-10.0, 10.0).toDouble();
+    final off = (med[y] - sum / c).clamp(-15.0, 15.0).toDouble();
     if (off == 0) continue;
     final base = y * w;
     for (var x = 0; x < w; x++) {
