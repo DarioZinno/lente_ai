@@ -37,13 +37,14 @@ enum LensMode { idle, cart, waiting, reading }
 /// | Riposo   | scatta            | scatta            | riapri ultima risposta |
 /// | Carrello | altra foto        | invia all'LLM     | scarta l'ultima        |
 /// | Attesa   | -                 | annulla           | -                      |
-/// | Lettura  | blocco successivo | chiudi            | chiudi                 |
+/// | Lettura  | blocco successivo | chiudi            | torna al primo blocco  |
 ///
 /// Gesti classici: a riposo scatta solo il doppio tap; nel carrello 1 tap invia e
 /// 2 tap aggiungono una foto.
 ///
-/// In lettura il display si spegne dopo N secondi; il tap successivo
-/// lo riaccende sullo stesso blocco.
+/// La risposta resta sulla lente finché non la chiudi con 2 tap (sull'ultimo blocco
+/// 1 tap non fa niente). Solo se nelle impostazioni c'è uno spegnimento automatico, il
+/// display si spegne e il tap successivo lo riaccende sullo stesso blocco.
 class LensController extends ChangeNotifier {
   final LensIO io;
   final AppSettings settings;
@@ -102,7 +103,7 @@ class LensController extends ChangeNotifier {
       case LensMode.waiting:
         return '2 tap: annulla';
       case LensMode.reading:
-        return '1 tap: avanti · 2 tap: chiudi';
+        return '1 tap: avanti · 2 tap: chiudi · 3 tap: dall\'inizio';
     }
   }
 
@@ -140,7 +141,9 @@ class LensController extends ChangeNotifier {
         if (taps == 2 || (simple && taps == 1)) {
           await _capture();
         } else if (taps >= 3 && pages.isNotEmpty) {
+          // riapre l'ultima risposta dall'inizio
           mode = LensMode.reading;
+          pageIndex = 0;
           await _showCurrentPage();
         }
       case LensMode.cart:
@@ -156,8 +159,11 @@ class LensController extends ChangeNotifier {
       case LensMode.reading:
         if (taps == 1) {
           await _next();
-        } else if (taps >= 2) {
+        } else if (taps == 2) {
           await _close();
+        } else if (taps >= 3) {
+          pageIndex = 0;
+          await _showCurrentPage();
         }
     }
   }
@@ -272,13 +278,11 @@ class LensController extends ChangeNotifier {
     await _displayOff();
   }
 
+  /// Blocco successivo; sull'ultimo resta lì (si chiude con 2 tap).
   Future<void> _next() async {
-    if (pageIndex < pages.length - 1) {
-      pageIndex++;
-      await _showCurrentPage();
-    } else {
-      await _close();
-    }
+    if (pageIndex >= pages.length - 1) return;
+    pageIndex++;
+    await _showCurrentPage();
   }
 
   Future<void> _close() async {
@@ -303,13 +307,15 @@ class LensController extends ChangeNotifier {
     final footer = pages.length > 1 ? '${pageIndex + 1}/${pages.length}' : null;
     final page = await _renderer.renderPage(pages[pageIndex], footer: footer);
     await _push(page);
-    _armSleepTimer();
+    // la risposta resta finché non la chiudi, salvo spegnimento automatico impostato
+    _armSleepTimer(settings.sleepSeconds);
   }
 
   Future<void> _showLabel(String text) async {
     final page = await _renderer.renderLabel(text);
     await _push(page);
-    _armSleepTimer();
+    // le scritte brevi ("FOTO 2") si spengono da sole per risparmiare batteria
+    _armSleepTimer(mode == LensMode.cart ? 20 : 0);
   }
 
   Future<void> _push(LensPage page) async {
@@ -329,11 +335,13 @@ class LensController extends ChangeNotifier {
     }
   }
 
-  void _armSleepTimer() {
+  void _armSleepTimer(int seconds) {
     _sleepTimer?.cancel();
-    if (settings.sleepSeconds <= 0) return;
-    _sleepTimer = Timer(Duration(seconds: settings.sleepSeconds), () {
-      if (mode != LensMode.waiting) _displayOff();
+    if (seconds <= 0) return;
+    final forMode = mode;
+    _sleepTimer = Timer(Duration(seconds: seconds), () {
+      // solo se nel frattempo non è cambiato niente (es. è arrivata la risposta)
+      if (mode == forMode && mode != LensMode.waiting) _displayOff();
     });
   }
 

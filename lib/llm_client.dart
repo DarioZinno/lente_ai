@@ -87,24 +87,50 @@ class LlmClient {
     return m != null && int.parse(m.group(1)!) >= 3;
   }
 
+  /// Modello di riserva quando quello scelto è sovraccarico (503) o ha finito la quota (429).
+  static const geminiFallback = 'gemini-3.5-flash-lite';
+
+  /// Gemini a volte risponde "modello sovraccarico" (503): si riprova dopo qualche
+  /// secondo e poi, se serve, si passa al modello di riserva.
   static Future<String> _gemini(AppSettings s, String prompt, List<Uint8List> images) async {
     if (s.geminiKey.isEmpty) throw LlmException('Manca la chiave API di Gemini (Impostazioni).');
-    final ultra = s.aiHighDetail && images.isNotEmpty && _supportsPartResolution(s.geminiModel);
+    final models = [s.geminiModel, if (s.geminiModel != geminiFallback) geminiFallback];
+    LlmException? last;
+    for (final model in models) {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        try {
+          return await _geminiModel(s, model, prompt, images);
+        } on LlmException catch (e) {
+          last = e;
+          final code = e.statusCode;
+          if (code == 429) break; // quota finita per questo modello: si passa al prossimo
+          if (code != 503 && code != 500 && code != 502 && code != 504) rethrow;
+          if (attempt < 2) await Future.delayed(Duration(seconds: 2 + attempt * 3));
+        }
+      }
+    }
+    throw last ?? LlmException('Gemini non disponibile, riprova tra poco.');
+  }
+
+  static Future<String> _geminiModel(
+      AppSettings s, String model, String prompt, List<Uint8List> images) async {
+    final ultra = s.aiHighDetail && images.isNotEmpty && _supportsPartResolution(model);
     try {
-      return await _geminiRequest(s, prompt, images, ultra: ultra);
+      return await _geminiRequest(s, model, prompt, images, ultra: ultra);
     } on LlmException catch (e) {
       // se il modello non accetta la risoluzione massima, si riprova con quella normale
       if (ultra && e.statusCode == 400) {
-        return _geminiRequest(s, prompt, images, ultra: false);
+        return _geminiRequest(s, model, prompt, images, ultra: false);
       }
       rethrow;
     }
   }
 
-  static Future<String> _geminiRequest(AppSettings s, String prompt, List<Uint8List> images,
+  static Future<String> _geminiRequest(
+      AppSettings s, String model, String prompt, List<Uint8List> images,
       {required bool ultra}) async {
     final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/${s.geminiModel}:generateContent');
+        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent');
 
     final body = {
       'systemInstruction': {

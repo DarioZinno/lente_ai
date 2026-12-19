@@ -60,7 +60,6 @@ flutter:
     - packages/brilliant_msg/lua/camera.min.lua
     - packages/brilliant_msg/lua/code.min.lua
     - packages/brilliant_msg/lua/data.min.lua
-    - packages/brilliant_msg/lua/plain_text.min.lua
     - packages/brilliant_msg/lua/image_sprite_block.min.lua
     # la nostra app che gira sugli occhiali
     - assets/frame_app.lua

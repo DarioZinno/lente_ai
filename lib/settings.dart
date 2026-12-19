@@ -51,7 +51,7 @@ class AppSettings {
   // Comportamento
   int tapWindowMs = 450; // finestra per contare i tap (contati sugli occhiali)
   bool simpleTaps = true; // 1 tap = scatta (il gesto più affidabile)
-  int sleepSeconds = 15; // spegnimento display in lettura (0 = mai)
+  int sleepSeconds = 0; // spegnimento automatico della risposta (0 = mai: resta finché la chiudi)
   bool documentMode = true; // foto 720x720 qualità massima, raffica fusa, zone unite
   bool enhancePhotos = true; // correzione luce, contrasto, ingrandimento, nitidezza
   // Luminosità obiettivo dell'esposizione automatica (misurata prima della correzione
@@ -62,7 +62,7 @@ class AppSettings {
   bool pageScan = true; // documento: parte alta e bassa del sensore con un solo gesto
 
   /// Versione del formato delle impostazioni salvate (per aggiornare i vecchi valori).
-  static const _currentVersion = 2;
+  static const _currentVersion = 3;
   int _version = _currentVersion;
 
   /// Colore del testo già scalato per l'intensità.
@@ -164,6 +164,10 @@ class AppSettings {
       // modelli predefiniti precedenti -> modelli più adatti ai documenti
       if (geminiModel == 'gemini-3.1-flash-lite') geminiModel = 'gemini-3.8-flash';
       if (claudeModel == 'claude-haiku-5-5') claudeModel = 'claude-sonnet-5-5';
+    }
+    if (_version < 3) {
+      // la risposta non deve sparire da sola: si chiude con 2 tap
+      sleepSeconds = 0;
     }
     _version = _currentVersion;
     return true;

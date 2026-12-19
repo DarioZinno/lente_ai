@@ -112,7 +112,8 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 4),
           const Text(
               'Per i documenti: gemini-3.8-flash (ha anche il piano gratuito) oppure '
-              'claude-sonnet-5-5. I modelli "lite" e "haiku" leggono peggio il testo piccolo.',
+              'claude-sonnet-5-5. I modelli "lite" e "haiku" leggono peggio il testo piccolo. '
+              'Se Gemini è sovraccarico l\'app riprova da sola e, se serve, usa gemini-3.5-flash-lite.',
               style: TextStyle(fontSize: 12, color: Colors.white54)),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -200,8 +201,9 @@ class _SettingsPageState extends State<SettingsPage> {
               style: TextStyle(fontSize: 12, color: Colors.white54)),
           _slider('Correzione rotazione foto (di solito 0°)', s.photoRotation.toDouble(), 0, 270, 3,
               (v) => '${v.round()}°', (v) => s.photoRotation = v.round()),
-          _slider('Spegnimento display in lettura', s.sleepSeconds.toDouble(), 0, 60, 12,
-              (v) => v.round() == 0 ? 'mai' : '${v.round()} s', (v) => s.sleepSeconds = v.round()),
+          _slider('Spegnimento automatico della risposta', s.sleepSeconds.toDouble(), 0, 120, 12,
+              (v) => v.round() == 0 ? 'mai (si chiude con 2 tap)' : '${v.round()} s',
+              (v) => s.sleepSeconds = v.round()),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Gesti semplici (1 tap = scatta)'),

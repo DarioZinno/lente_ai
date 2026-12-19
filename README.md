@@ -10,15 +10,15 @@ Con **Gesti semplici** (predefinito):
 
 | Stato | 1 tap | 2 tap | 3 tap |
 |---|---|---|---|
-| Riposo (display spento) | scatta | scatta | riapre l'ultima risposta |
+| Riposo (display spento) | scatta | scatta | riapre l'ultima risposta dall'inizio |
 | Carrello ("FOTO n") | un'altra foto | invia tutto all'LLM | scarta l'ultima |
 | Attesa ("...") | — | annulla | — |
-| Lettura ("2/5") | blocco successivo | chiude | chiude |
+| Lettura ("2/5") | blocco successivo (sull'ultimo resta) | chiude e torna alle foto | torna al primo blocco |
 
 Con i gesti classici (impostazione spenta) a riposo scatta solo il doppio tap e nel carrello 1 tap invia, 2 tap aggiungono una foto.
 
 Durante lo scatto in alto sulla lente compare una **barra**: tieni la testa ferma finché compare "FOTO n".
-In lettura il display si spegne dopo qualche secondo; il tap successivo lo riaccende sullo stesso blocco.
+La risposta resta sulla lente finché non la chiudi con 2 tap (si può impostare uno spegnimento automatico).
 Senza occhiali, l'app funziona come simulatore: pulsanti "1/2/3 tap" e foto dal telefono.
 
 ### Telecomando o anello Bluetooth
@@ -34,6 +34,9 @@ Se un tasto non è previsto, l'app lo scrive nella riga dell'ultimo gesto.
 - Esposizione automatica tarata per i fogli: obiettivo 0.5, prima allunga il tempo (fino a circa 130 ms) e poi alza il guadagno fino a 8x; durante gli scatti di un gesto resta ferma. In "Ultima foto" si vedono tempo, guadagno e luce misurata dell'ultimo scatto ("TROPPO BUIO" se non basta).
 - Sul telefono: si toglie il rumore "a righe" del sensore, gli scatti di ogni zona vengono allineati e fusi (meno rumore e meno blocchetti JPEG), le zone unite, la foto raddrizzata, la luce corretta (carta bianca, lettere nere), ingrandita e resa più nitida.
 - All'AI: con Gemini 3 le immagini vanno alla risoluzione massima; con la lettura in due passaggi l'AI prima trascrive e poi risponde partendo dal testo.
+
+## Memoria degli occhiali
+Gli occhiali hanno circa 100 KB di memoria per l'app Lua, le librerie e la pagina mostrata (una pagina 600x360 a 1 bit sono 27 KB). Per questo lo script è corto, libera ogni messaggio appena letto e ogni pagina appena disegnata, e fa lavorare la raccolta della memoria più spesso. L'errore "not enough memory" sulla lente vuol dire che è finita.
 
 ## Struttura
 
