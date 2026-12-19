@@ -72,6 +72,29 @@ class HomePageState extends State<HomePage>
   late final LensController lens = LensController(io: this, settings: settings);
 
   StreamSubscription<int>? _tapSub;
+  StreamSubscription<List<int>>? _aeSub;
+
+  /// Messaggio degli occhiali con l'esposizione usata per lo scatto (vedi frame_app.lua).
+  static const int msgAeInfo = 0x1E;
+  String _exposureInfo = '';
+
+  @override
+  String get exposureInfo => _exposureInfo;
+
+  /// "shutter limite guadagno limite errore luce" -> testo leggibile.
+  void _onAeInfo(List<int> data) {
+    try {
+      final v = String.fromCharCodes(data.sublist(1)).trim().split(' ').map(double.parse).toList();
+      if (v.length < 6) return;
+      // una riga del sensore dura circa 41,6 µs; guadagno 16 = 1x
+      String ms(double lines) => (lines * 0.0416).toStringAsFixed(0);
+      String gx(double g) => (g / 16).toStringAsFixed(1);
+      final dark = v[4] > 1.15 && v[0] >= v[1] - 1 && v[2] >= v[3] - 1;
+      _exposureInfo = 'luce: tempo ${ms(v[0])} ms (max ${ms(v[1])}) · guadagno ${gx(v[2])}x '
+          '(max ${gx(v[3])}x) · misurata ${v[5].toStringAsFixed(2)}'
+          '${dark ? ' · TROPPO BUIO: serve più luce' : ''}';
+    } catch (_) {}
+  }
   StreamSubscription<ClickType>? _clickSub;
   bool _loaded = false;
 
@@ -114,6 +137,7 @@ class HomePageState extends State<HomePage>
     lens.dispose();
     _tapSub?.cancel();
     _clickSub?.cancel();
+    _aeSub?.cancel();
     super.dispose();
   }
 
@@ -243,6 +267,10 @@ class HomePageState extends State<HomePage>
       _clickSub = RxClick().attach(frame!.dataResponse).listen(onClick);
       await frame!.sendMessage(msgClickSubs, TxCode(value: 1).pack());
     } else {
+      await _aeSub?.cancel();
+      _aeSub = frame!.dataResponse
+          .where((d) => d.isNotEmpty && d[0] == msgAeInfo)
+          .listen(_onAeInfo);
       await _tapSub?.cancel();
       // gli occhiali mandano il gesto già contato (1, 2 o 3 tap): la soglia qui serve
       // solo se arrivassero tap singoli
@@ -272,9 +300,10 @@ class HomePageState extends State<HomePage>
         meteringIndex = 1; // CENTER_WEIGHTED
         exposure = settings.photoExposure.clamp(0.2, 0.8).toDouble();
         exposureSpeed = 0.5;
-        // al massimo 1200 righe (circa 50 ms): foto meno mosse dai piccoli movimenti della
-        // testa; con poca luce l'esposizione sale col guadagno fino a 4x (64)
-        shutterLimit = 1200;
+        // Prima allunga il tempo (fino a 3072 righe, circa 130 ms: gli occhiali aspettano
+        // la testa ferma) e solo dopo alza il guadagno, fino a 4x (64): il guadagno alto
+        // porta il rumore "a righe" del sensore.
+        shutterLimit = 3072;
         analogGainLimit = 64;
         await updateAutoExpSettings();
       } catch (e) {
@@ -295,8 +324,10 @@ class HomePageState extends State<HomePage>
   Future<void> onCancel() async {
     await _tapSub?.cancel();
     await _clickSub?.cancel();
+    await _aeSub?.cancel();
     _tapSub = null;
     _clickSub = null;
+    _aeSub = null;
   }
 
   @override

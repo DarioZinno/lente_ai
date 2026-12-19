@@ -19,6 +19,9 @@ abstract class LensIO {
   /// Gli scatti di un gesto: per ogni zona del sensore la raffica di foto, così come
   /// arrivano dagli occhiali (non ancora ruotate né elaborate).
   Future<List<List<Uint8List>>> captureZones();
+
+  /// Esposizione usata dagli occhiali per l'ultimo scatto (vuota se non nota).
+  String get exposureInfo;
   Future<void> showPage(LensPage page);
   Future<void> setDisplayOn(bool on);
   Future<void> clearDisplay();
@@ -194,7 +197,8 @@ class LensController extends ChangeNotifier {
       for (final jpeg in result.images) {
         _addToCart(jpeg,
             'occhiali · $shots scatti · ${(sw.elapsedMilliseconds / 1000).toStringAsFixed(1)} s'
-            '${result.info.isNotEmpty ? ' · ${result.info}' : ''}');
+            '${result.info.isNotEmpty ? ' · ${result.info}' : ''}'
+            '${io.exposureInfo.isNotEmpty ? '\n${io.exposureInfo}' : ''}');
       }
       await _showLabel('FOTO ${cart.length}');
     } catch (e) {

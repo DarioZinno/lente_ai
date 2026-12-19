@@ -31,8 +31,8 @@ Se un tasto non è previsto, l'app lo scrive nella riga dell'ultimo gesto.
 
 - Il sensore è 1280x720 montato di lato; ogni foto ne usa 720x720. Con **Pagina intera** un gesto fotografa le due zone (pan -140 e +140, sovrapposte di 160 px) e il telefono le unisce in una sola pagina verticale.
 - Prima del primo scatto gli occhiali aspettano (al massimo 1,5 s) che l'esposizione sia assestata e la testa ferma; quando cambia la zona fanno uno scatto a vuoto, perché il primo fotogramma può avere ancora la finestra vecchia.
-- Esposizione automatica tarata per i fogli: obiettivo 0.5, al massimo 1200 righe (circa 50 ms) e guadagno fino a 4x; durante gli scatti di un gesto resta ferma, così tutte le foto sono uguali.
-- Sul telefono: gli scatti di ogni zona vengono allineati e fusi (meno rumore e meno blocchetti JPEG), le zone unite, la foto raddrizzata, la luce corretta (carta bianca, lettere nere), ingrandita e resa più nitida.
+- Esposizione automatica tarata per i fogli: obiettivo 0.5, prima allunga il tempo (fino a circa 130 ms) e poi alza il guadagno fino a 4x; durante gli scatti di un gesto resta ferma. In "Ultima foto" si vedono tempo, guadagno e luce misurata dell'ultimo scatto ("TROPPO BUIO" se non basta).
+- Sul telefono: si toglie il rumore "a righe" del sensore, gli scatti di ogni zona vengono allineati e fusi (meno rumore e meno blocchetti JPEG), le zone unite, la foto raddrizzata, la luce corretta (carta bianca, lettere nere), ingrandita e resa più nitida.
 - All'AI: con Gemini 3 le immagini vanno alla risoluzione massima; con la lettura in due passaggi l'AI prima trascrive e poi risponde partendo dal testo.
 
 ## Struttura

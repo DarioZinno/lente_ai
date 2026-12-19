@@ -85,7 +85,7 @@ GlassesResult _processDocument(List<List<Uint8List>> zones, GlassesJob job) {
     final frames = <_Plane>[];
     for (final jpeg in burst) {
       final decoded = img.decodeJpg(jpeg);
-      if (decoded != null) frames.add(_lumaOf(decoded));
+      if (decoded != null) frames.add(_destripe(_lumaOf(decoded)));
     }
     if (frames.isEmpty) continue;
     final (stacked, n) = _stack(frames);
@@ -143,6 +143,46 @@ _Plane _lumaOf(img.Image im) {
   // l'iteratore riusa lo stesso oggetto Pixel: molto più veloce di getPixel(x, y)
   for (final px in im) {
     p.d[px.y * p.w + px.x] = (0.299 * px.r + 0.587 * px.g + 0.114 * px.b).toDouble();
+  }
+  return p;
+}
+
+/// Toglie il rumore "a righe" del sensore (più forte con poca luce e guadagno alto):
+/// ogni riga ha un piccolo scostamento di luminosità, che dopo la rotazione diventa una
+/// striscia verticale e che il miglioramento del contrasto renderebbe enorme.
+/// La mediana di ogni riga (quasi sempre carta) si confronta con quella delle righe
+/// vicine; la differenza, se piccola, si toglie. Le differenze grandi sono contenuto vero
+/// (es. il bordo del foglio) e restano.
+_Plane _destripe(_Plane p) {
+  final w = p.w, h = p.h;
+  if (w < 4 || h < 20) return p;
+  final med = Float32List(h);
+  final buf = Float32List((w + 1) ~/ 2);
+  for (var y = 0; y < h; y++) {
+    var n = 0;
+    for (var x = 0; x < w; x += 2) {
+      buf[n++] = p.d[y * w + x];
+    }
+    final row = Float32List.sublistView(buf, 0, n)..sort();
+    med[y] = row[n ~/ 2];
+  }
+  const r = 8;
+  for (var y = 0; y < h; y++) {
+    double sum = 0;
+    var c = 0;
+    for (var k = -r; k <= r; k++) {
+      final yy = y + k;
+      if (yy >= 0 && yy < h) {
+        sum += med[yy];
+        c++;
+      }
+    }
+    final off = (med[y] - sum / c).clamp(-10.0, 10.0).toDouble();
+    if (off == 0) continue;
+    final base = y * w;
+    for (var x = 0; x < w; x++) {
+      p.d[base + x] -= off;
+    }
   }
   return p;
 }

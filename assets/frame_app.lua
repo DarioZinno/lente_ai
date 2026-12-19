@@ -83,6 +83,7 @@ IMAGE_SPRITE_BLOCK_MSG = 0x20
 -- Messaggi occhiali -> telefono
 TAP_MSG = 0x09
 CLICK_MSG = 0x0B
+AE_INFO_MSG = 0x1E -- esposizione usata per la foto (per la diagnosi nell'app)
 
 local is_frame = string.sub(frame.HARDWARE_VERSION, 1, 5) == 'Frame'
 
@@ -290,6 +291,25 @@ end
 local last_pan = nil -- zona del sensore dell'ultimo scatto (nil = sconosciuta)
 local last_capture_end = 0 -- fine dell'ultimo scatto: serve a riconoscere una raffica
 local ae_gain_limit = 16 -- limite del guadagno ricevuto dal telefono
+local ae_shutter_limit = 16383
+local ae_last = nil -- ultimo risultato dell'esposizione automatica
+
+-- esegue l'esposizione automatica e ne ricorda il risultato
+local function run_ae()
+	local ok, r = pcall(camera.run_auto_exposure)
+	if ok and type(r) == 'table' then ae_last = r end
+	return ok, r
+end
+
+-- manda al telefono tempo, guadagno, errore e luminosita misurata dell'ultima esposizione
+local function send_ae_info()
+	local r = ae_last
+	if type(r) ~= 'table' then return end
+	local b = type(r.brightness) == 'table' and r.brightness.center_weighted_average or -1
+	pcall(frame.bluetooth.send, string.char(AE_INFO_MSG) .. string.format('%d %d %d %d %.2f %.3f',
+		math.floor((r.shutter or 0) + 0.5), ae_shutter_limit, math.floor((r.analog_gain or 0) + 0.5),
+		ae_gain_limit, r.error or 0, b or -1))
+end
 
 -- Prima del primo scatto di un gesto: esposizione assestata e testa ferma.
 -- Al massimo SETTLE_MAX secondi: meglio una foto un po' mossa che nessuna foto.
@@ -332,7 +352,7 @@ function settle_before_capture()
 		-- esposizione: 10 volte al secondo, come l'esempio ufficiale
 		if camera.is_auto_exp and now - last_ae >= 0.1 then
 			last_ae = now
-			local ok, r = pcall(camera.run_auto_exposure)
+			local ok, r = run_ae()
 			exposed = (not ok) or ae_settled(r)
 		end
 		-- testa ferma: l'accelerometro non deve cambiare per STILL_TIME secondi
@@ -502,6 +522,7 @@ handlers[CAPTURE_SETTINGS_MSG] = function(parsed)
 		rc, err = pcall(function()
 			if first then settle_before_capture() end
 			if parsed.pan ~= last_pan then prime_pan(parsed) end
+			if first then send_ae_info() end
 			capture_and_send(parsed)
 		end)
 	else
@@ -522,6 +543,9 @@ handlers[AUTO_EXP_SETTINGS_MSG] = function(parsed)
 	if is_frame then
 		if type(parsed.analog_gain_limit) == 'number' and parsed.analog_gain_limit >= 1 then
 			ae_gain_limit = parsed.analog_gain_limit
+		end
+		if type(parsed.shutter_limit) == 'number' and parsed.shutter_limit >= 4 then
+			ae_shutter_limit = parsed.shutter_limit
 		end
 		local rc, err = pcall(camera.set_auto_exp_settings, parsed)
 		if rc == false then print(err) end
@@ -669,7 +693,7 @@ function app_loop()
 						-- Ferma durante gli scatti di un gesto: stessa esposizione per tutte le
 						-- foto, che il telefono fonde e unisce.
 						if now - last_auto_exp > 0.1 then
-							pcall(camera.run_auto_exposure)
+							run_ae()
 							last_auto_exp = now
 						end
 					end
