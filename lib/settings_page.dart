@@ -109,6 +109,28 @@ class _SettingsPageState extends State<SettingsPage> {
               decoration: const InputDecoration(labelText: 'Nome del modello Claude'),
             ),
           ],
+          const SizedBox(height: 4),
+          const Text(
+              'Per i documenti: gemini-3.8-flash (ha anche il piano gratuito) oppure '
+              'claude-sonnet-5-5. I modelli "lite" e "haiku" leggono peggio il testo piccolo.',
+              style: TextStyle(fontSize: 12, color: Colors.white54)),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Lettura in due passaggi'),
+            subtitle: const Text('Per riassumere, tradurre o spiegare: prima l\'AI trascrive il '
+                'documento, poi risponde partendo dal testo. Più preciso, un po\' più lento.'),
+            value: s.twoPassReading,
+            onChanged: (v) => setState(() => s.twoPassReading = v),
+          ),
+          if (s.provider == LlmProvider.gemini)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Dettaglio massimo delle immagini (Gemini)'),
+              subtitle: const Text('Gemini analizza le foto alla risoluzione più alta: '
+                  'legge meglio il testo piccolo e costa qualche token in più.'),
+              value: s.aiHighDetail,
+              onChanged: (v) => setState(() => s.aiHighDetail = v),
+            ),
 
           _section('Testo sulla lente'),
           Wrap(
@@ -146,21 +168,23 @@ class _SettingsPageState extends State<SettingsPage> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Modalità documento'),
-            subtitle: const Text('Foto 720x720 alla qualità massima (più lenta da trasferire)'),
+            subtitle: const Text('Foto 720x720 alla qualità massima; più scatti fusi in uno e, '
+                'con "Pagina intera", le due zone unite in una sola immagine'),
             value: s.documentMode,
             onChanged: (v) => setState(() => s.documentMode = v),
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Migliora le foto dei documenti'),
-            subtitle: const Text('Bianco e nero, più contrasto e nitidezza prima di inviarle all\'AI'),
+            subtitle: const Text('Toglie ombre e luce non uniforme, carta bianca e lettere nere, '
+                'ingrandisce e rende più nitido prima di inviare all\'AI'),
             value: s.enhancePhotos,
             onChanged: (v) => setState(() => s.enhancePhotos = v),
           ),
-          _slider('Luminosità delle foto', s.photoExposure, 0.05, 0.6, 11,
+          _slider('Luminosità delle foto', s.photoExposure, 0.2, 0.8, 12,
               (v) => v.toStringAsFixed(2), (v) => s.photoExposure = v),
-          const Text('Più alto = foto più chiare. Si applica alla prossima connessione '
-              '(serve il firmware aggiornato).',
+          const Text('0.5 = carta quasi bianca senza bruciare le lettere. Alza se le foto '
+              'escono scure, abbassa se il foglio è "bruciato".',
               style: TextStyle(fontSize: 12, color: Colors.white54)),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -170,15 +194,27 @@ class _SettingsPageState extends State<SettingsPage> {
             value: s.pageScan,
             onChanged: (v) => setState(() => s.pageScan = v),
           ),
-          _slider('Scatti per foto (tiene il più nitido)', s.burstCount.toDouble(), 1, 3, 2,
+          _slider('Scatti per zona (fusi in uno)', s.burstCount.toDouble(), 1, 3, 2,
               (v) => v.round() == 1 ? '1 (più veloce)' : '${v.round()}', (v) => s.burstCount = v.round()),
-          _slider('Rotazione delle foto degli occhiali', s.photoRotation.toDouble(), 0, 270, 3,
+          const Text('Più scatti = meno rumore, ma bisogna tenere la testa ferma più a lungo.',
+              style: TextStyle(fontSize: 12, color: Colors.white54)),
+          _slider('Correzione rotazione foto (di solito 0°)', s.photoRotation.toDouble(), 0, 270, 3,
               (v) => '${v.round()}°', (v) => s.photoRotation = v.round()),
           _slider('Spegnimento display in lettura', s.sleepSeconds.toDouble(), 0, 60, 12,
               (v) => v.round() == 0 ? 'mai' : '${v.round()} s', (v) => s.sleepSeconds = v.round()),
-          _slider('Finestra per contare i tap', s.tapWindowMs.toDouble(), 200, 700, 10,
-              (v) => '${v.round()} ms', (v) => s.tapWindowMs = v.round()),
-          const Text('La finestra dei tap si applica alla prossima connessione.',
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Gesti semplici (1 tap = scatta)'),
+            subtitle: const Text('Riposo: 1 tap scatta. Carrello: 1 tap altra foto, 2 tap invia. '
+                'Spento: a riposo serve il doppio tap e nel carrello 1 tap invia.'),
+            value: s.simpleTaps,
+            onChanged: (v) => setState(() => s.simpleTaps = v),
+          ),
+          _slider('Finestra per contare i tap', s.tapWindowMs.toDouble(), 250, 800, 11,
+              (v) => '${v.round()} ms', (v) => s.tapWindowMs = (v / 10).round() * 10),
+          const Text('I tap vengono contati sugli occhiali: col display spento compare un '
+              'puntino per ogni tap sentito. Se ne vedi meno di quelli che hai dato, colpisci '
+              'più deciso o in un altro punto della stanghetta.',
               style: TextStyle(fontSize: 12, color: Colors.white54)),
           const SizedBox(height: 40),
         ],

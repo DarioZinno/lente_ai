@@ -10,8 +10,11 @@ const String systemInstruction = '''
 Le tue risposte vengono lette su un piccolo display di occhiali smart, a blocchi.
 Rispondi in italiano, in testo semplice: niente markdown, niente asterischi, niente titoli, niente emoji.
 Sii conciso e vai dritto al punto. Usa frasi brevi.
-Le foto arrivano dalla piccola fotocamera degli occhiali: possono essere un po' sfocate,
-in bianco e nero, storte o ruotate di 90 gradi. Leggile con attenzione, ruotandole se serve.
+Le foto arrivano dalla piccola fotocamera degli occhiali, già raddrizzate e ripulite (bianco e
+nero, contrasto alto, ingrandite): possono comunque essere un po' sfocate o storte, e in rari casi
+ruotate di 90 gradi. Leggile con attenzione, ruotandole se serve.
+Una foto può contenere una pagina intera ricomposta da due scatti: lungo la giunta il testo può
+essere leggermente sdoppiato o spostato; leggilo una volta sola.
 Se ci sono più foto, sono parti dello stesso documento, di solito dall'alto in basso; due foto
 vicine possono sovrapporsi in parte: unisci il testo senza ripetere le righe doppie.
 Non indovinare mai parole o numeri: se una parola o una cifra non è sicura, scrivila seguita
@@ -20,7 +23,8 @@ medici sii particolarmente prudente.''';
 
 class LlmException implements Exception {
   final String message;
-  LlmException(this.message);
+  final int? statusCode;
+  LlmException(this.message, {this.statusCode});
   @override
   String toString() => message;
 }
@@ -34,25 +38,71 @@ class LlmClient {
           ? 'image/png'
           : 'image/jpeg';
 
+  /// Prompt del primo passaggio della lettura in due passaggi.
+  static const transcribePrompt =
+      'Trascrivi fedelmente tutto il testo presente nelle foto, nell\'ordine di lettura, '
+      'senza commenti. Riporta numeri, unità di misura e date esattamente come sono scritti.';
+
+  static bool _isTranscription(String prompt) => prompt.toLowerCase().contains('trascriv');
+
   /// Invia prompt + foto (JPEG) al provider scelto e restituisce il testo della risposta.
+  ///
+  /// Lettura in due passaggi (documenti): per riassumere, tradurre o spiegare prima si
+  /// chiede una trascrizione fedele, poi la risposta partendo da quel testo e dalle foto.
+  /// Così l'AI non mescola la lettura con il ragionamento e inventa meno.
   static Future<String> ask({
     required AppSettings settings,
     required String prompt,
     required List<Uint8List> images,
   }) async {
-    final String text;
-    switch (settings.provider) {
-      case LlmProvider.gemini:
-        text = await _gemini(settings, prompt, images);
-      case LlmProvider.claude:
-        text = await _claude(settings, prompt, images);
+    final twoPass = settings.twoPassReading &&
+        settings.documentMode &&
+        images.isNotEmpty &&
+        !_isTranscription(prompt) &&
+        prompt != promptPresets['Descrivi'];
+    String text;
+    if (twoPass) {
+      final transcript = await _call(settings, transcribePrompt, images);
+      text = await _call(
+        settings,
+        'Questa è la trascrizione del documento nelle foto (può contenere errori di lettura: '
+        'nei punti dubbi controlla le foto):\n---\n$transcript\n---\n\nRichiesta: $prompt',
+        images,
+      );
+    } else {
+      text = await _call(settings, prompt, images);
     }
     return cleanForLens(text);
   }
 
+  static Future<String> _call(AppSettings s, String prompt, List<Uint8List> images) =>
+      switch (s.provider) {
+        LlmProvider.gemini => _gemini(s, prompt, images),
+        LlmProvider.claude => _claude(s, prompt, images),
+      };
+
+  /// Gemini 3 e successivi accettano la risoluzione per singola immagine.
+  static bool _supportsPartResolution(String model) {
+    final m = RegExp(r'gemini-(\d+)').firstMatch(model);
+    return m != null && int.parse(m.group(1)!) >= 3;
+  }
+
   static Future<String> _gemini(AppSettings s, String prompt, List<Uint8List> images) async {
     if (s.geminiKey.isEmpty) throw LlmException('Manca la chiave API di Gemini (Impostazioni).');
+    final ultra = s.aiHighDetail && images.isNotEmpty && _supportsPartResolution(s.geminiModel);
+    try {
+      return await _geminiRequest(s, prompt, images, ultra: ultra);
+    } on LlmException catch (e) {
+      // se il modello non accetta la risoluzione massima, si riprova con quella normale
+      if (ultra && e.statusCode == 400) {
+        return _geminiRequest(s, prompt, images, ultra: false);
+      }
+      rethrow;
+    }
+  }
 
+  static Future<String> _geminiRequest(AppSettings s, String prompt, List<Uint8List> images,
+      {required bool ultra}) async {
     final uri = Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models/${s.geminiModel}:generateContent');
 
@@ -68,7 +118,10 @@ class LlmClient {
           'parts': [
             for (final img in images)
               {
-                'inlineData': {'mimeType': _mime(img), 'data': base64Encode(img)}
+                'inlineData': {'mimeType': _mime(img), 'data': base64Encode(img)},
+                // risoluzione massima per singola immagine (circa 2240 token): il testo
+                // piccolo delle foto degli occhiali si legge meglio
+                if (ultra) 'mediaResolution': {'level': 'MEDIA_RESOLUTION_ULTRA_HIGH'},
               },
             {'text': prompt},
           ]
@@ -105,7 +158,8 @@ class LlmClient {
 
     final body = {
       'model': s.claudeModel,
-      'max_tokens': 1024,
+      // una pagina trascritta può superare i 1000 token
+      'max_tokens': 4096,
       'system': systemInstruction,
       'messages': [
         {
@@ -136,7 +190,7 @@ class LlmClient {
 
     if (res.statusCode != 200) {
       final msg = json?['error']?['message'] ?? res.body;
-      throw LlmException('Errore ${res.statusCode}: $msg');
+      throw LlmException('Errore ${res.statusCode}: $msg', statusCode: res.statusCode);
     }
     if (json == null) throw LlmException('Risposta non valida dal server.');
     return json;

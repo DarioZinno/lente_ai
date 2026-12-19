@@ -1,6 +1,8 @@
 -- Lente AI: app che gira sugli occhiali Frame.
--- Fa poche cose: segnala i tap, scatta e invia le foto, mostra le immagini
--- (pagine di testo disegnate dal telefono), regola luminosità, posizione e accensione del display.
+-- Conta i tap (un puntino sulla lente per ogni tap sentito) e manda al telefono il gesto
+-- completo; scatta aspettando esposizione giusta e testa ferma, e invia le foto; mostra le
+-- immagini (pagine di testo disegnate dal telefono); regola luminosità, posizione e
+-- accensione del display.
 -- Basata sugli esempi ufficiali vision_api e sprite_viewer del Brilliant SDK.
 
 -- Firmware vecchi (prima di v25.008) non hanno frame.HARDWARE_VERSION:
@@ -18,6 +20,14 @@ if frame.HARDWARE_VERSION == nil then frame.HARDWARE_VERSION = 'Frame' end
 -- piu basso = foto piu scura, utile per fogli bianchi)
 OLD_EXPOSURE = -0.5
 
+-- Stato del display. Il telefono decide se e acceso (phone_display_on) e cosa mostra
+-- (last_page). Noi a volte mostriamo per poco un nostro segnale (overlay): i puntini dei
+-- tap o la barra dello scatto; se il display era spento lo accendiamo solo per quel tempo.
+local phone_display_on = true
+local overlay = nil -- nil, 'taps', 'capture' o 'error'
+local overlay_until = 0
+local last_page = nil
+
 -- Mostra un errore direttamente sulla lente, cosi si vede senza un Mac.
 function show_error(msg)
 	pcall(function()
@@ -30,6 +40,12 @@ function show_error(msg)
 			if y > 360 then break end
 		end
 		frame.display.show()
+		if not phone_display_on then
+			-- display spento: lo accendiamo per 10 secondi, il tempo di leggere
+			frame.display.power_save(false)
+			overlay = 'error'
+			overlay_until = frame.time.utc() + 10
+		end
 	end)
 	print(msg)
 end
@@ -95,9 +111,31 @@ parsers[DISPLAY_POWER_MSG] = code.parse_code
 parsers[POSITION_MSG] = parse_position
 parsers[IMAGE_SPRITE_BLOCK_MSG] = image_sprite_block.parse_image_sprite_block
 
+-- messaggi che si accumulano su piu pacchetti (le pagine): serve lo stato precedente
+local state = {}
+
+------------------------------------------------------------------------------- tap
+-- Il tap lo sente l'accelerometro (colpi laterali sulla stanghetta). Il firmware chiama
+-- handle_tap dentro un "hook" che deve durare pochissimo: qui si annota solo il tap.
+-- Il ciclo principale raggruppa i tap in un gesto, mostra un puntino per ogni tap e
+-- manda al telefono il gesto completo [0x09, n] (n = 1, 2 o 3). Contarli qui, e non sul
+-- telefono, evita che i ritardi del Bluetooth spezzino un doppio tap in due tap singoli.
+local TAP_DEBOUNCE = 0.06 -- colpi piu vicini di cosi sono rimbalzi dello stesso tap
+local tap_window = 0.45 -- pausa che chiude il gesto (il telefono la puo cambiare)
+local tap_raw_last = 0 -- ultimo colpo sentito (anche rimbalzi)
+local tap_last = 0 -- ultimo tap contato
+local tap_total = 0 -- tap contati dall'avvio (lo scrive solo handle_tap)
+local tap_done = 0 -- tap gia raggruppati in gesti
+local tap_drawn = 0 -- tap gia mostrati con i puntini
+local tap_queue = {} -- gesti da inviare (se il Bluetooth e occupato si riprova)
+
 function handle_tap()
-	local rc, err = pcall(frame.bluetooth.send, string.char(TAP_MSG))
-	if rc == false then print(err) end
+	local now = frame.time.utc()
+	local gap = now - tap_raw_last
+	tap_raw_last = now
+	if gap < TAP_DEBOUNCE then return end
+	tap_last = now
+	tap_total = tap_total + 1
 end
 
 -- Halo: single (1), double (2), long (3)
@@ -106,20 +144,13 @@ function handle_click(type)
 	if rc == false then print(err) end
 end
 
+--------------------------------------------------------------------------- display
 function clear_display()
 	if is_frame then
 		frame.display.text(' ', 1, 1)
 		frame.display.show()
 	else
 		frame.display.clear()
-	end
-end
-
--- piccolo quadrato nell'angolo come conferma dello scatto (discreto)
-function show_capture_dot()
-	if is_frame then
-		frame.display.bitmap(1, 1, 16, 2, 0, string.rep('\xFF', 32))
-		frame.display.show()
 	end
 end
 
@@ -154,10 +185,181 @@ function print_text(parsed)
 	if is_frame then frame.display.show() end
 end
 
-local handlers = {}
+-- disegna una pagina completa ricevuta dal telefono (strisce di 1 bit per pixel)
+local function draw_page(isb)
+	local width = math.min(isb.width, 640)
+	local x_offset = pos_x
+	if x_offset == 0 then x_offset = (640 - width) // 2 + 1 end
+	for index = 1, isb.active_sprites do
+		local spr = isb.sprites[index]
+		if spr ~= nil then
+			if index == 1 then
+				-- la palette porta il colore del testo scelto nell'app
+				image_sprite_block.set_palette(spr.num_colors, spr.palette_data)
+			end
+			local y = pos_y + isb.sprite_line_height * (index - 1)
+			frame.display.bitmap(x_offset, y, spr.width, 1 << spr.bpp, 0, spr.pixel_data)
+		end
+	end
+	frame.display.show()
+end
 
-handlers[TEXT_MSG] = function(parsed)
-	if parsed.string ~= nil then print_text(parsed) end
+-- segnali nostri: quadratini 16x16 (uno per tap) e barra 64x6 (scatto in corso),
+-- in alto al centro, nel colore del testo
+local DOT = string.rep('\xFF', 2 * 16)
+local BAR = string.rep('\xFF', 8 * 6)
+
+local function draw_dots(n)
+	local size, gap = 16, 12
+	local x = (640 - (n * size + (n - 1) * gap)) // 2 + 1
+	for i = 0, n - 1 do
+		frame.display.bitmap(x + i * (size + gap), 8, size, 2, 0, DOT)
+	end
+end
+
+local function draw_capture_bar()
+	frame.display.bitmap((640 - 64) // 2 + 1, 13, 64, 2, 0, BAR)
+end
+
+local function show_overlay(kind, draw, until_t)
+	if not is_frame then return end
+	local rc, err = pcall(function()
+		draw()
+		frame.display.show()
+		if not phone_display_on then frame.display.power_save(false) end
+	end)
+	if rc == false then
+		print(err)
+		return
+	end
+	overlay = kind
+	overlay_until = until_t
+end
+
+-- fine del segnale: torna quello che aveva deciso il telefono
+local function end_overlay()
+	overlay = nil
+	local rc, err = pcall(function()
+		if phone_display_on and last_page ~= nil then
+			draw_page(last_page)
+		else
+			frame.display.text(' ', 1, 1)
+			frame.display.show()
+			if not phone_display_on then frame.display.power_save(true) end
+		end
+	end)
+	if rc == false then print(err) end
+end
+
+-- un puntino per ogni tap del gesto in corso. Solo col display spento: se il telefono
+-- sta mostrando qualcosa la risposta al gesto (pagina successiva, etichetta) si vede subito
+local function show_tap_dots(n)
+	if phone_display_on or overlay == 'capture' then return end
+	show_overlay('taps', function() draw_dots(math.min(n, 3)) end, tap_last + tap_window + 0.35)
+end
+
+local function poll_taps()
+	local total = tap_total
+	if total == tap_done then return end
+	if total ~= tap_drawn then
+		tap_drawn = total
+		show_tap_dots(total - tap_done)
+	end
+	local now = frame.time.utc()
+	if now - tap_last >= tap_window then
+		local n = math.min(total - tap_done, 3)
+		tap_done = total
+		tap_queue[#tap_queue + 1] = { n = n, t = now }
+	end
+end
+
+local function flush_taps()
+	while tap_queue[1] ~= nil do
+		local g = tap_queue[1]
+		if pcall(frame.bluetooth.send, string.char(TAP_MSG, g.n)) then
+			table.remove(tap_queue, 1)
+		elseif frame.time.utc() - g.t > 3 then
+			table.remove(tap_queue, 1) -- telefono irraggiungibile da 3 s: il gesto si perde
+		else
+			return -- Bluetooth occupato: si riprova al prossimo giro
+		end
+	end
+end
+
+---------------------------------------------------------------------------- foto
+local last_pan = nil -- zona del sensore dell'ultimo scatto (nil = sconosciuta)
+local last_capture_end = 0 -- fine dell'ultimo scatto: serve a riconoscere una raffica
+local ae_gain_limit = 16 -- limite del guadagno ricevuto dal telefono
+
+-- Prima del primo scatto di un gesto: esposizione assestata e testa ferma.
+-- Al massimo SETTLE_MAX secondi: meglio una foto un po' mossa che nessuna foto.
+local SETTLE_MAX = 1.5
+local STILL_TIME = 0.25 -- per quanto la testa deve restare ferma
+local STILL_G = 0.01 -- variazione massima dell'accelerometro, in g (circa mezzo grado)
+
+local function ae_settled(r)
+	if type(r) ~= 'table' or type(r.error) ~= 'number' then return true end
+	if math.abs(r.error - 1) < 0.08 then return true end
+	-- non puo fare di meglio: guadagno al massimo (poca luce) o tempo al minimo (troppa)
+	if r.error > 1 and type(r.analog_gain) == 'number' and r.analog_gain >= ae_gain_limit - 0.5 then
+		return true
+	end
+	if r.error < 1 and type(r.shutter) == 'number' and r.shutter <= 4.5 then return true end
+	return false
+end
+
+local function accel()
+	local ok, v = pcall(frame.imu.raw)
+	if ok and type(v) == 'table' and type(v.accelerometer) == 'table'
+		and type(v.accelerometer.x) == 'number' then
+		return v.accelerometer
+	end
+	return nil
+end
+
+function settle_before_capture()
+	local start = frame.time.utc()
+	local exposed = not camera.is_auto_exp
+	local last_ae = 0
+	local use_imu = true
+	local limit = nil
+	local sx, sy, sz -- accelerometro filtrato (media mobile: meno rumore)
+	local rx, ry, rz -- valore all'inizio del periodo di quiete
+	local ref_t = start
+	while true do
+		local now = frame.time.utc()
+		if now - start >= SETTLE_MAX then return false end
+		-- esposizione: 10 volte al secondo, come l'esempio ufficiale
+		if camera.is_auto_exp and now - last_ae >= 0.1 then
+			last_ae = now
+			local ok, r = pcall(camera.run_auto_exposure)
+			exposed = (not ok) or ae_settled(r)
+		end
+		-- testa ferma: l'accelerometro non deve cambiare per STILL_TIME secondi
+		if use_imu then
+			local a = accel()
+			if a == nil then
+				use_imu = false
+			elseif limit == nil then
+				-- la gravita da la scala (unita per g), qualunque sia la risoluzione
+				local g = math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+				if g < 10 then
+					use_imu = false
+				else
+					limit = g * STILL_G
+					sx, sy, sz = a.x, a.y, a.z
+					rx, ry, rz, ref_t = sx, sy, sz, now
+				end
+			else
+				sx, sy, sz = sx + 0.5 * (a.x - sx), sy + 0.5 * (a.y - sy), sz + 0.5 * (a.z - sz)
+				if math.abs(sx - rx) > limit or math.abs(sy - ry) > limit or math.abs(sz - rz) > limit then
+					rx, ry, rz, ref_t = sx, sy, sz, now
+				end
+			end
+		end
+		if exposed and ((not use_imu) or now - ref_t >= STILL_TIME) then return true end
+		frame.sleep(0.02)
+	end
 end
 
 -- Scatto per firmware vecchi (prima di v25.008): la fotocamera accetta solo
@@ -208,6 +410,38 @@ function wait_image_old(before)
 	end
 end
 
+-- legge il JPEG appena scattato e lo invia a pezzi (0x07 ... 0x08), sempre completo
+-- di intestazione (vedi l'handler dello scatto)
+local function send_image()
+	local size = math.min(frame.bluetooth.max_length() - 1, 240)
+	while true do
+		local data = frame.camera.read(size)
+		if data == nil then
+			send_photo_data(string.char(0x08))
+			break
+		elseif data ~= '' then
+			send_photo_data(string.char(0x07) .. data)
+		end
+	end
+end
+
+local function wait_image_ready(seconds)
+	local until_t = frame.time.utc() + seconds
+	while not frame.camera.image_ready() do
+		if frame.time.utc() > until_t then return false end
+		frame.sleep(0.005)
+	end
+	return true
+end
+
+-- come camera.capture_and_send dell'SDK, ma senza restare bloccati per sempre se la
+-- foto non arriva
+local function capture_and_send(args)
+	frame.camera.capture { resolution = args.resolution, quality = args.quality, pan = args.pan }
+	if not wait_image_ready(5) then error('foto non pronta dopo 5 s') end
+	send_image()
+end
+
 local function capture_and_send_old(args)
 	local settings = { quality_factor = old_quality[args.quality] or 50 }
 	local before = nil
@@ -228,47 +462,67 @@ local function capture_and_send_old(args)
 		end
 	end
 	if frame.camera.image_ready ~= nil then
-		local until_t = frame.time.utc() + 5
-		while not frame.camera.image_ready() do
-			if frame.time.utc() > until_t then error('foto non pronta dopo 5 s') end
-			frame.sleep(0.005)
-		end
+		if not wait_image_ready(5) then error('foto non pronta dopo 5 s') end
 	else
 		wait_image_old(before)
 	end
-	local size = math.min(frame.bluetooth.max_length() - 1, 240)
-	while true do
-		-- sempre JPEG completo, con intestazione (vedi handler)
-		local data = frame.camera.read(size)
-		if data == nil then
-			send_photo_data(string.char(0x08))
-			break
-		elseif data ~= '' then
-			send_photo_data(string.char(0x07) .. data)
-		end
-	end
+	send_image()
+end
+
+-- Cambiando zona (pan) il primo fotogramma puo arrivare ancora con la finestra vecchia:
+-- si fa uno scatto a vuoto, che non viene inviato, e si usa il successivo.
+local function prime_pan(args)
+	frame.camera.capture { resolution = args.resolution, quality = args.quality, pan = args.pan }
+	wait_image_ready(3)
+	last_pan = args.pan
+end
+
+local handlers = {}
+
+handlers[TEXT_MSG] = function(parsed)
+	last_page = nil
+	if parsed.string ~= nil then print_text(parsed) end
 end
 
 handlers[CAPTURE_SETTINGS_MSG] = function(parsed)
-	show_capture_dot()
 	-- l'app riceve sempre un JPEG completo (RxPhoto con isRaw false): se dagli occhiali
 	-- arrivassero solo i dati senza intestazione, dalla seconda foto in poi
 	-- l'immagine sarebbe illeggibile
 	parsed.raw = false
+	-- primo scatto di un gesto (il telefono chiede gli scatti di una raffica uno dopo
+	-- l'altro, senza pause): barra sulla lente, poi esposizione e testa ferma
+	local first = frame.time.utc() - last_capture_end > 1.0
+	if first or overlay ~= 'capture' then
+		show_overlay('capture', draw_capture_bar, frame.time.utc() + 30)
+	end
 	local rc, err
 	if OLD_FIRMWARE then
 		rc, err = pcall(capture_and_send_old, parsed)
 	elseif is_frame then
-		rc, err = pcall(camera.capture_and_send, parsed)
+		rc, err = pcall(function()
+			if first then settle_before_capture() end
+			if parsed.pan ~= last_pan then prime_pan(parsed) end
+			capture_and_send(parsed)
+		end)
 	else
 		rc, err = pcall(camera.capture_and_send, {resolution = 640, quality = parsed.quality})
 	end
+	last_capture_end = frame.time.utc()
+	-- la barra resta finche il telefono mostra il risultato ("FOTO n"); se non arriva
+	-- niente (errore) sparisce da sola
+	if overlay == 'capture' then overlay_until = last_capture_end + 6 end
 	-- se lo scatto fallisce, il motivo compare sulla lente
-	if rc == false then show_error('foto: ' .. tostring(err)) end
+	if rc == false then
+		last_pan = nil
+		show_error('foto: ' .. tostring(err))
+	end
 end
 
 handlers[AUTO_EXP_SETTINGS_MSG] = function(parsed)
 	if is_frame then
+		if type(parsed.analog_gain_limit) == 'number' and parsed.analog_gain_limit >= 1 then
+			ae_gain_limit = parsed.analog_gain_limit
+		end
 		local rc, err = pcall(camera.set_auto_exp_settings, parsed)
 		if rc == false then print(err) end
 	end
@@ -281,11 +535,17 @@ handlers[MANUAL_EXP_SETTINGS_MSG] = function(parsed)
 	end
 end
 
+-- 0 = niente tap; 1 = tap con la finestra predefinita; 2..255 = finestra del gesto
+-- in centesimi di secondo (es. 45 = 0,45 s)
 handlers[TAP_SUBS_MSG] = function(parsed)
-	if parsed.value == 1 then
-		frame.imu.tap_callback(handle_tap)
-	else
+	local v = parsed.value or 0
+	if v == 0 then
 		frame.imu.tap_callback(nil)
+	else
+		if v >= 2 then tap_window = math.max(0.2, math.min(1.0, v / 100)) end
+		tap_done = tap_total
+		tap_drawn = tap_total
+		frame.imu.tap_callback(handle_tap)
 	end
 end
 
@@ -302,7 +562,10 @@ handlers[CLICK_SUBS_MSG] = function(parsed)
 end
 
 handlers[CLEAR_MSG] = function(parsed)
+	last_page = nil
+	overlay = nil
 	clear_display()
+	if not phone_display_on then set_display_power(false) end
 end
 
 handlers[BRIGHTNESS_MSG] = function(parsed)
@@ -310,7 +573,10 @@ handlers[BRIGHTNESS_MSG] = function(parsed)
 end
 
 handlers[DISPLAY_POWER_MSG] = function(parsed)
-	set_display_power(parsed.value == 1)
+	-- il telefono riprende il display: i nostri segnali finiscono qui
+	phone_display_on = parsed.value == 1
+	overlay = nil
+	set_display_power(phone_display_on)
 end
 
 handlers[POSITION_MSG] = function(parsed)
@@ -320,24 +586,16 @@ end
 
 -- disegna la pagina quando sono arrivate tutte le strisce
 handlers[IMAGE_SPRITE_BLOCK_MSG] = function(isb)
-	if isb == nil or isb.current_sprite_index == 0 then return end
+	if isb == nil or isb.current_sprite_index == 0 then
+		-- inizia una pagina nuova: la vecchia viene cancellata dalla memoria
+		last_page = nil
+		return
+	end
 	if isb.active_sprites < isb.total_sprites then return end
 
 	if is_frame then
-		local width = math.min(isb.width, 640)
-		local x_offset = pos_x
-		if x_offset == 0 then x_offset = (640 - width) // 2 + 1 end
-
-		for index = 1, isb.active_sprites do
-			local spr = isb.sprites[index]
-			if index == 1 then
-				-- la palette porta il colore del testo scelto nell'app
-				image_sprite_block.set_palette(spr.num_colors, spr.palette_data)
-			end
-			local y = pos_y + isb.sprite_line_height * (index - 1)
-			frame.display.bitmap(x_offset, y, spr.width, 2^spr.bpp, 0, spr.pixel_data)
-		end
-		frame.display.show()
+		last_page = isb
+		draw_page(isb)
 	else
 		-- Halo (non ancora ottimizzato): centrato
 		local width = math.min(isb.width, 256)
@@ -354,7 +612,6 @@ function app_loop()
 	clear_display()
 	local last_batt_update = 0
 	local last_auto_exp = 0
-	local state = {}
 
 	if not is_frame then
 		frame.camera.power_save(false)
@@ -389,22 +646,30 @@ function app_loop()
 					end
 				end
 
+				-- gesti dei tap: puntini sulla lente e invio al telefono
+				poll_taps()
+				flush_taps()
+
+				-- fine dei nostri segnali sulla lente
+				if overlay ~= nil and frame.time.utc() >= overlay_until then end_overlay() end
+
 				if is_frame then
 					last_batt_update = battery.send_batt_if_elapsed(last_batt_update, 120)
+					local now = frame.time.utc()
 					if OLD_FIRMWARE then
 						-- firmware vecchi: l'esposizione automatica usa un'altra scala (-2..2)
 						-- e va chiamata ogni 0,1 s, come faceva Noa. Chiamata 50 volte al
 						-- secondo con i valori dei firmware nuovi, la foto esce tutta bianca.
-						local now = frame.time.utc()
 						if now - last_auto_exp > 0.1 then
-							frame.camera.auto { metering = 'CENTER_WEIGHTED', exposure = OLD_EXPOSURE }
+							pcall(frame.camera.auto, { metering = 'CENTER_WEIGHTED', exposure = OLD_EXPOSURE })
 							last_auto_exp = now
 						end
-					elseif camera.is_auto_exp then
-						-- firmware nuovi: come l'esempio ufficiale vision_api, 10 volte al secondo
-						local now = frame.time.utc()
+					elseif camera.is_auto_exp and now - last_capture_end >= 1.0 then
+						-- firmware nuovi: come l'esempio ufficiale vision_api, 10 volte al secondo.
+						-- Ferma durante gli scatti di un gesto: stessa esposizione per tutte le
+						-- foto, che il telefono fonde e unisce.
 						if now - last_auto_exp > 0.1 then
-							camera.run_auto_exposure()
+							pcall(camera.run_auto_exposure)
 							last_auto_exp = now
 						end
 					end

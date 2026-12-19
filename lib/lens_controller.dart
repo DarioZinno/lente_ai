@@ -15,8 +15,10 @@ final _log = Logger('LensController');
 /// Quello che il controller chiede agli occhiali (veri o simulati).
 abstract class LensIO {
   bool get glassesReady;
-  /// Una o più foto (pagina intera = parte alta e parte bassa del sensore).
-  Future<List<Uint8List>> capturePhotos();
+
+  /// Gli scatti di un gesto: per ogni zona del sensore la raffica di foto, così come
+  /// arrivano dagli occhiali (non ancora ruotate né elaborate).
+  Future<List<List<Uint8List>>> captureZones();
   Future<void> showPage(LensPage page);
   Future<void> setDisplayOn(bool on);
   Future<void> clearDisplay();
@@ -24,14 +26,18 @@ abstract class LensIO {
 
 enum LensMode { idle, cart, waiting, reading }
 
-/// La macchina a stati dei gesti:
+/// La macchina a stati dei gesti. Con "gesti semplici" (predefinito) scattare richiede
+/// un solo tap, che è il gesto più affidabile sul Frame:
 ///
 /// | Stato    | 1 tap             | 2 tap             | 3 tap                  |
 /// |----------|-------------------|-------------------|------------------------|
-/// | Riposo   | -                 | scatta (carrello) | riapri ultima risposta |
-/// | Carrello | invia all'LLM     | aggiungi foto     | scarta l'ultima        |
+/// | Riposo   | scatta            | scatta            | riapri ultima risposta |
+/// | Carrello | altra foto        | invia all'LLM     | scarta l'ultima        |
 /// | Attesa   | -                 | annulla           | -                      |
-/// | Lettura  | blocco successivo | chiudi            | -                      |
+/// | Lettura  | blocco successivo | chiudi            | chiudi                 |
+///
+/// Gesti classici: a riposo scatta solo il doppio tap; nel carrello 1 tap invia e
+/// 2 tap aggiungono una foto.
 ///
 /// In lettura il display si spegne dopo N secondi; il tap successivo
 /// lo riaccende sullo stesso blocco.
@@ -78,19 +84,47 @@ class LensController extends ChangeNotifier {
     }
   }
 
+  /// Cosa fanno i gesti nello stato attuale (mostrato nell'app).
+  String get gestureHelp {
+    final simple = settings.simpleTaps;
+    switch (mode) {
+      case LensMode.idle:
+        return simple
+            ? '1 tap: scatta · 3 tap: riapri l\'ultima risposta'
+            : '2 tap: scatta · 3 tap: riapri l\'ultima risposta';
+      case LensMode.cart:
+        return simple
+            ? '1 tap: altra foto · 2 tap: invia · 3 tap: togli l\'ultima'
+            : '1 tap: invia · 2 tap: altra foto · 3 tap: togli l\'ultima';
+      case LensMode.waiting:
+        return '2 tap: annulla';
+      case LensMode.reading:
+        return '1 tap: avanti · 2 tap: chiudi';
+    }
+  }
+
   // ---------------------------------------------------------------- gesti
 
   /// Ultimo gesto ricevuto, mostrato nell'app: serve a capire se gli occhiali sentono i tap.
   String lastTapInfo = 'nessun tap ricevuto';
 
-  Future<void> onTaps(int taps) async {
+  static String _clock(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}';
+
+  /// Segnala nell'app un comando ricevuto ma non usato (es. un tasto del telecomando
+  /// non previsto), così si capisce cosa manda il dispositivo.
+  void noteInput(String text) {
+    lastTapInfo = '$text alle ${_clock(DateTime.now())}';
+    notifyListeners();
+  }
+
+  Future<void> onTaps(int taps, {String source = 'occhiali'}) async {
     _log.fine('taps: $taps in $mode');
-    final t = DateTime.now();
-    lastTapInfo = 'ultimo gesto: $taps tap alle '
-        '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}'
+    lastTapInfo = 'ultimo gesto: $taps tap ($source) alle ${_clock(DateTime.now())}'
         '${_busy ? ' (ignorato: occupato)' : ''}';
     notifyListeners();
     if (_busy) return; // sta già inviando qualcosa agli occhiali
+    final simple = settings.simpleTaps;
 
     // risveglio: in lettura col display spento, qualsiasi tap riaccende lo stesso blocco
     if (mode == LensMode.reading && !displayOn) {
@@ -100,19 +134,19 @@ class LensController extends ChangeNotifier {
 
     switch (mode) {
       case LensMode.idle:
-        if (taps == 2) {
+        if (taps == 2 || (simple && taps == 1)) {
           await _capture();
         } else if (taps >= 3 && pages.isNotEmpty) {
           mode = LensMode.reading;
           await _showCurrentPage();
         }
       case LensMode.cart:
-        if (taps == 1) {
-          unawaited(_send());
-        } else if (taps == 2) {
-          await _capture();
-        } else if (taps >= 3) {
+        if (taps >= 3) {
           await _removeLast();
+        } else if ((simple && taps == 2) || (!simple && taps == 1)) {
+          unawaited(_send());
+        } else {
+          await _capture();
         }
       case LensMode.waiting:
         if (taps == 2) await _cancelRequest();
@@ -136,12 +170,33 @@ class LensController extends ChangeNotifier {
     _busy = true;
     try {
       final sw = Stopwatch()..start();
-      final photos = await io.capturePhotos();
-      sw.stop();
-      if (photos.isEmpty) lastError = 'Nessuna foto ricevuta dagli occhiali.';
-      for (final photo in photos) {
-        await addPhoto(photo, fromGlasses: true, took: sw.elapsed);
+      final zones = await io.captureZones();
+      final shots = zones.fold<int>(0, (n, z) => n + z.length);
+      if (shots == 0) {
+        lastError = 'Nessuna foto ricevuta dagli occhiali.';
+        return;
       }
+      // fuori dal thread dell'interfaccia: fusione, unione e filtri richiedono un attimo
+      final result = await compute(
+        processGlassesCapture,
+        GlassesJob(
+          zones,
+          rotation: kSensorRotation + settings.photoRotation,
+          document: settings.documentMode,
+          enhance: settings.enhancePhotos,
+        ),
+      );
+      sw.stop();
+      if (result.images.isEmpty) {
+        lastError = 'Foto non leggibili: riprova.';
+        return;
+      }
+      for (final jpeg in result.images) {
+        _addToCart(jpeg,
+            'occhiali · $shots scatti · ${(sw.elapsedMilliseconds / 1000).toStringAsFixed(1)} s'
+            '${result.info.isNotEmpty ? ' · ${result.info}' : ''}');
+      }
+      await _showLabel('FOTO ${cart.length}');
     } catch (e) {
       lastError = 'Scatto non riuscito: $e';
     } finally {
@@ -150,28 +205,19 @@ class LensController extends ChangeNotifier {
     }
   }
 
-  /// Aggiunge una foto al carrello (dagli occhiali o dal telefono).
-  Future<void> addPhoto(Uint8List original, {bool fromGlasses = false, Duration? took}) async {
-    var jpeg = original;
-    final improve = fromGlasses && settings.enhancePhotos;
-    if (fromGlasses && (improve || settings.photoRotation % 360 != 0)) {
-      // fuori dal thread dell'interfaccia: decodifica e filtri richiedono un attimo
-      jpeg = await compute(
-          processPhoto, PhotoJob(original, rotation: settings.photoRotation, enhance: improve));
-    }
+  /// Aggiunge al carrello una foto fatta col telefono o presa dalla galleria.
+  Future<void> addPhoto(Uint8List jpeg) async {
+    _addToCart(jpeg, 'telefono');
+    notifyListeners();
+    await _showLabel('FOTO ${cart.length}');
+  }
+
+  void _addToCart(Uint8List jpeg, String source) {
     lastPhoto = jpeg;
-    final t = DateTime.now();
-    final hhmm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}';
-    lastPhotoInfo = '${(jpeg.length / 1024).toStringAsFixed(0)} KB · '
-        '${fromGlasses ? 'occhiali' : 'telefono'}'
-        '${took != null ? ' · ${(took.inMilliseconds / 1000).toStringAsFixed(1)} s' : ''}'
-        '${improve ? ' · migliorata' : ''}'
-        ' · $hhmm';
+    lastPhotoInfo = '${(jpeg.length / 1024).toStringAsFixed(0)} KB · $source · ${_clock(DateTime.now())}';
     cart.add(jpeg);
     mode = LensMode.cart;
     lastError = null;
-    notifyListeners();
-    await _showLabel('FOTO ${cart.length}');
   }
 
   Future<void> _removeLast() async {

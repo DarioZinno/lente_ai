@@ -4,22 +4,44 @@ Foto dagli occhiali Brilliant Labs Frame → LLM (Gemini o Claude) → risposta 
 
 ## Gesti
 
+I tap si danno con un colpo deciso **sul lato** della stanghetta (l'accelerometro sente solo i colpi laterali). Gli occhiali contano i tap da soli e, a display spento, mostrano subito **un puntino per ogni tap sentito**: se vedi meno puntini dei tap che hai dato, colpisci più deciso.
+
+Con **Gesti semplici** (predefinito):
+
 | Stato | 1 tap | 2 tap | 3 tap |
 |---|---|---|---|
-| Riposo (display spento) | — | scatta, apre il carrello | riapre l'ultima risposta |
-| Carrello ("FOTO n") | invia tutto all'LLM | aggiunge una foto | scarta l'ultima |
+| Riposo (display spento) | scatta | scatta | riapre l'ultima risposta |
+| Carrello ("FOTO n") | un'altra foto | invia tutto all'LLM | scarta l'ultima |
 | Attesa ("...") | — | annulla | — |
-| Lettura ("2/5") | blocco successivo | chiude | — |
+| Lettura ("2/5") | blocco successivo | chiude | chiude |
 
+Con i gesti classici (impostazione spenta) a riposo scatta solo il doppio tap e nel carrello 1 tap invia, 2 tap aggiungono una foto.
+
+Durante lo scatto in alto sulla lente compare una **barra**: tieni la testa ferma finché compare "FOTO n".
 In lettura il display si spegne dopo qualche secondo; il tap successivo lo riaccende sullo stesso blocco.
 Senza occhiali, l'app funziona come simulatore: pulsanti "1/2/3 tap" e foto dal telefono.
+
+### Telecomando o anello Bluetooth
+Anelli e telecomandi che si collegano all'iPhone come tastiera funzionano come i tap (con l'app aperta in primo piano):
+avanti (freccia destra/giù, pagina giù, spazio, invio, play) = 1 tap, premuto 2 o 3 volte di fila = 2 o 3 tap;
+indietro (freccia sinistra/su, pagina su) = 2 tap; Esc o cancella = 3 tap.
+Se un tasto non è previsto, l'app lo scrive nella riga dell'ultimo gesto.
+
+## Fotocamera e documenti
+
+- Il sensore è 1280x720 montato di lato; ogni foto ne usa 720x720. Con **Pagina intera** un gesto fotografa le due zone (pan -140 e +140, sovrapposte di 160 px) e il telefono le unisce in una sola pagina verticale.
+- Prima del primo scatto gli occhiali aspettano (al massimo 1,5 s) che l'esposizione sia assestata e la testa ferma; quando cambia la zona fanno uno scatto a vuoto, perché il primo fotogramma può avere ancora la finestra vecchia.
+- Esposizione automatica tarata per i fogli: obiettivo 0.5, al massimo 1200 righe (circa 50 ms) e guadagno fino a 4x; durante gli scatti di un gesto resta ferma, così tutte le foto sono uguali.
+- Sul telefono: gli scatti di ogni zona vengono allineati e fusi (meno rumore e meno blocchetti JPEG), le zone unite, la foto raddrizzata, la luce corretta (carta bianca, lettere nere), ingrandita e resa più nitida.
+- All'AI: con Gemini 3 le immagini vanno alla risoluzione massima; con la lettura in due passaggi l'AI prima trascrive e poi risponde partendo dal testo.
 
 ## Struttura
 
 ```
 assets/frame_app.lua    app che gira sugli occhiali (tap, scatto, display)
-lib/main.dart           schermata principale, collegamento con gli occhiali
+lib/main.dart           schermata principale, collegamento con gli occhiali, telecomando
 lib/lens_controller.dart macchina a stati dei gesti
+lib/photo_processing.dart fusione degli scatti, unione delle zone, miglioramento dei documenti
 lib/lens_renderer.dart  disegna il testo e lo divide in blocchi
 lib/llm_client.dart     chiamate a Gemini e Claude
 lib/settings*.dart      impostazioni e relativa schermata
@@ -50,12 +72,11 @@ Il modo più semplice: nella pagina del repository, "Add file" → "Upload files
 
 ### 5. Primo avvio
 1. Apri Lente AI → icona impostazioni → incolla la chiave Gemini → Salva.
-2. Prova senza occhiali: "Foto dal telefono", poi "1 tap" per inviare e "1 tap" per scorrere i blocchi.
+2. Prova senza occhiali: "Foto dal telefono", poi "2 tap" per inviare e "1 tap" per scorrere i blocchi.
 
 ### 6. Quando arrivano gli occhiali
-1. Ricaricali, aggiorna il firmware con l'app ufficiale Noa.
-2. Disaccoppiali da Noa e dalle impostazioni Bluetooth di iOS.
-3. Apri Lente AI e dai un tap agli occhiali per svegliarli: si collegano e l'app parte da sola.
+1. Ricaricali e dai un tap per svegliarli.
+2. Apri Lente AI: si collegano e l'app parte da sola. Se il firmware è vecchio, la scheda "Firmware degli occhiali" in fondo alla schermata lo aggiorna (il file è incluso nell'app).
 
 ## Aggiornare l'app
 Modifichi i file su GitHub → nuova build su Codemagic → in SideStore installi il nuovo `.ipa` sopra il vecchio (le impostazioni restano).

@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -10,13 +9,13 @@ import 'package:brilliant_msg/tx/image_sprite_block.dart';
 import 'package:brilliant_msg/tx/sprite.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:logging/logging.dart';
 import 'package:simple_brilliant_app/brilliant_vision_app.dart';
 import 'package:simple_brilliant_app/simple_brilliant_app.dart';
 
 import 'firmware_updater.dart';
-import 'photo_processing.dart';
 import 'lens_controller.dart';
 import 'lens_renderer.dart';
 import 'settings.dart';
@@ -85,6 +84,8 @@ class HomePageState extends State<HomePage>
   void initState() {
     super.initState();
     lens.addListener(_onLensChanged);
+    // telecomandi e anelli Bluetooth che si presentano come tastiera
+    HardwareKeyboard.instance.addHandler(_onKey);
     _init();
   }
 
@@ -107,6 +108,8 @@ class HomePageState extends State<HomePage>
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    _remoteTimer?.cancel();
     lens.removeListener(_onLensChanged);
     lens.dispose();
     _tapSub?.cancel();
@@ -121,49 +124,41 @@ class HomePageState extends State<HomePage>
       !_fwBusy && frame != null && currentState == ApplicationState.running;
 
   @override
-  Future<List<Uint8List>> capturePhotos() async {
+  Future<List<List<Uint8List>>> captureZones() async {
+    final doc = settings.documentMode;
     // modalità documento: 720x720 alla qualità massima; altrimenti più leggera e veloce
-    resolution = settings.documentMode ? 720 : 512;
-    qualityIndex = settings.documentMode ? 4 : 2;
-    final burst = settings.documentMode ? settings.burstCount.clamp(1, 3).toInt() : 1;
+    resolution = doc ? 720 : 512;
+    qualityIndex = doc ? 4 : 2;
+    // le foto arrivano come le vede il sensore: le raddrizza photo_processing, una volta
+    // sola e senza ricomprimerle
+    upright = false;
+    final burst = doc ? settings.burstCount.clamp(1, 3).toInt() : 1;
 
     // Pagina intera: il sensore è 1280x720 in verticale e la foto ne usa solo 720x720.
     // Con pan -140 e +140 si prendono la parte alta e quella bassa del sensore
     // (sovrapposte di 160 px) senza muovere la testa: quasi il doppio di area alla
-    // stessa nitidezza, quindi ci si può tenere più vicini al foglio.
-    final zones = settings.documentMode && settings.pageScan ? const [-140, 140] : const [0];
-    final photos = <Uint8List>[];
+    // stessa nitidezza, quindi ci si può tenere più vicini al foglio. Gli occhiali fanno
+    // da soli uno scatto a vuoto quando cambia la zona e aspettano la testa ferma.
+    final zones = doc && settings.pageScan ? const [-140, 140] : const [0];
+    final result = <List<Uint8List>>[];
     try {
       for (final z in zones) {
         pan = z;
-        final multi = zones.length > 1;
-        final best = await _bestShot(multi ? math.max(2, burst) : burst, dropFirst: multi);
-        if (best != null) photos.add(best);
+        final shots = <Uint8List>[];
+        result.add(shots);
+        for (var i = 0; i < burst; i++) {
+          final (bytes, _) = await capture().timeout(const Duration(seconds: 20));
+          shots.add(bytes);
+        }
       }
+    } catch (e) {
+      // se almeno una foto è arrivata si usa quella; altrimenti l'errore arriva all'app
+      if (!result.any((z) => z.isNotEmpty)) rethrow;
+      _log.warning('Scatti incompleti: $e');
     } finally {
       pan = 0;
     }
-    return photos;
-  }
-
-  /// Scatta [shots] foto e tiene la più nitida (meno mossa). Con [dropFirst] la prima
-  /// viene scartata: dopo un cambio di zona il sensore può consegnare ancora il
-  /// fotogramma con la finestra vecchia.
-  Future<Uint8List?> _bestShot(int shots, {bool dropFirst = false}) async {
-    Uint8List? best;
-    var bestScore = -1.0;
-    for (var i = 0; i < shots; i++) {
-      final (bytes, _) = await capture().timeout(const Duration(seconds: 30));
-      if (dropFirst && i == 0) continue;
-      if (shots == 1) return bytes;
-      final score = await compute(photoSharpness, bytes);
-      _log.fine('scatto ${i + 1}/$shots (pan $pan): nitidezza ${score.toStringAsFixed(1)}');
-      if (score > bestScore) {
-        bestScore = score;
-        best = bytes;
-      }
-    }
-    return best;
+    return result;
   }
 
   @override
@@ -249,32 +244,49 @@ class HomePageState extends State<HomePage>
       await frame!.sendMessage(msgClickSubs, TxCode(value: 1).pack());
     } else {
       await _tapSub?.cancel();
+      // gli occhiali mandano il gesto già contato (1, 2 o 3 tap): la soglia qui serve
+      // solo se arrivassero tap singoli
       _tapSub = RxTap(threshold: Duration(milliseconds: settings.tapWindowMs))
           .attach(frame!.dataResponse)
           .listen(onTap);
-      await frame!.sendMessage(msgTapSubs, TxCode(value: 1).pack());
+      // l'iscrizione ai tap parte con _sendGlassesSettings (in onRun)
     }
     await onRun();
   }
 
-  @override
-  Future<void> onRun() async {
-    // esposizione automatica più chiara per i fogli (l'SDK usa 0.1: carta grigio scuro).
-    // Sui firmware vecchi lo script usa i suoi valori e ignora questo messaggio.
+  /// Manda agli occhiali le impostazioni che li riguardano: finestra dei tap, esposizione
+  /// automatica, luminosità e posizione del testo. All'avvio e quando si chiudono le
+  /// impostazioni, così le modifiche valgono subito.
+  Future<void> _sendGlassesSettings() async {
+    if (!glassesReady) return;
     if (frame!.type == BrilliantDeviceType.frame) {
+      // i tap li contano gli occhiali: gli mandiamo la finestra del gesto (in centesimi
+      // di secondo) e ci rispondono col gesto completo
+      final window = (settings.tapWindowMs / 10).round().clamp(20, 100).toInt();
+      await frame!.sendMessage(msgTapSubs, TxCode(value: window).pack());
+
+      // Esposizione automatica pensata per i fogli. L'obiettivo è misurato prima della
+      // correzione gamma: 0.5 porta la carta a circa l'80% di bianco (l'SDK usa 0.1, che
+      // la lascia grigio scuro). Sui firmware vecchi lo script usa i suoi valori.
       try {
         meteringIndex = 1; // CENTER_WEIGHTED
-        exposure = settings.photoExposure;
-        // meno tempo di esposizione e un po' più di guadagno: meno foto mosse quando si
-        // muove la testa (l'SDK permette esposizioni lunghissime, 16383 righe)
-        shutterLimit = 3072;
-        analogGainLimit = 48;
+        exposure = settings.photoExposure.clamp(0.2, 0.8).toDouble();
+        exposureSpeed = 0.5;
+        // al massimo 1200 righe (circa 50 ms): foto meno mosse dai piccoli movimenti della
+        // testa; con poca luce l'esposizione sale col guadagno fino a 4x (64)
+        shutterLimit = 1200;
+        analogGainLimit = 64;
         await updateAutoExpSettings();
       } catch (e) {
         _log.fine('Impostazioni di esposizione non inviate: $e');
       }
     }
     await applyDisplaySettings();
+  }
+
+  @override
+  Future<void> onRun() async {
+    await _sendGlassesSettings();
     await clearDisplay();
     await setDisplayOn(false); // a riposo il display resta spento
   }
@@ -289,6 +301,69 @@ class HomePageState extends State<HomePage>
 
   @override
   Future<void> onTap(int taps) => lens.onTaps(taps);
+
+  // ----------------------------------------------- telecomando / anello Bluetooth
+
+  // Molti anelli e telecomandi Bluetooth si collegano al telefono come una tastiera.
+  // Avanti (freccia destra/giù, pagina giù, spazio, invio, play): un tap, e premuto due o
+  // tre volte di fila vale 2 o 3 tap. Indietro (freccia sinistra/su, pagina su): 2 tap.
+  // Esc o cancella: 3 tap. I tasti del volume del telefono non arrivano alle app su iPhone.
+  static final _tapKeys = {
+    LogicalKeyboardKey.arrowRight,
+    LogicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.pageDown,
+    LogicalKeyboardKey.space,
+    LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter,
+    LogicalKeyboardKey.select,
+    LogicalKeyboardKey.mediaPlayPause,
+    LogicalKeyboardKey.mediaPlay,
+    LogicalKeyboardKey.mediaTrackNext,
+    LogicalKeyboardKey.audioVolumeUp,
+  };
+  static final _backKeys = {
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.pageUp,
+    LogicalKeyboardKey.mediaTrackPrevious,
+    LogicalKeyboardKey.audioVolumeDown,
+  };
+  static final _cancelKeys = {
+    LogicalKeyboardKey.escape,
+    LogicalKeyboardKey.backspace,
+    LogicalKeyboardKey.delete,
+  };
+
+  int _remoteCount = 0;
+  Timer? _remoteTimer;
+
+  bool _onKey(KeyEvent event) {
+    if (event is! KeyDownEvent || !mounted) return false;
+    // solo nella schermata principale (non mentre si scrive nelle impostazioni)
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    final key = event.logicalKey;
+    if (_tapKeys.contains(key)) {
+      _remoteCount++;
+      _remoteTimer?.cancel();
+      _remoteTimer = Timer(Duration(milliseconds: settings.tapWindowMs), () {
+        final n = _remoteCount.clamp(1, 3).toInt();
+        _remoteCount = 0;
+        lens.onTaps(n, source: 'telecomando');
+      });
+      return true;
+    }
+    final direct = _backKeys.contains(key) ? 2 : (_cancelKeys.contains(key) ? 3 : 0);
+    if (direct > 0) {
+      _remoteTimer?.cancel();
+      _remoteCount = 0;
+      lens.onTaps(direct, source: 'telecomando');
+      return true;
+    }
+    // tasto non previsto: lo mostriamo, così si capisce cosa manda il telecomando
+    final label = key.keyLabel.isNotEmpty ? key.keyLabel : 'codice ${key.keyId.toRadixString(16)}';
+    lens.noteInput('tasto "$label" non usato');
+    return false;
+  }
 
   @override
   Future<void> onClick(ClickType type) {
@@ -327,7 +402,11 @@ class HomePageState extends State<HomePage>
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => SettingsPage(settings: settings)),
     );
-    await applyDisplaySettings();
+    try {
+      await _sendGlassesSettings();
+    } catch (e) {
+      _log.warning('Impostazioni non inviate agli occhiali: $e');
+    }
     await lens.refreshLayout();
     if (mounted) setState(() {});
   }
@@ -476,18 +555,6 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  Future<void> _applyCameraDrawer() async {
-    settings.photoExposure = exposure.clamp(0.05, 1.0).toDouble();
-    await settings.save();
-    if (!glassesReady || frame!.type != BrilliantDeviceType.frame) return;
-    try {
-      await sendExposureSettings();
-      _log.info('Esposizione inviata: target $exposure, shutter $shutterLimit, gain $analogGainLimit');
-    } catch (e) {
-      _log.warning('Impostazioni fotocamera non inviate: $e');
-    }
-  }
-
   /// Anteprima dell'ultima foto: serve a vedere com'è davvero l'immagine della fotocamera.
   Widget _lastPhotoCard() {
     final photo = lens.lastPhoto!;
@@ -547,12 +614,6 @@ class HomePageState extends State<HomePage>
           IconButton(icon: const Icon(Icons.tune), tooltip: 'Impostazioni', onPressed: _openSettings),
         ],
       ),
-      drawer: getCameraDrawer(),
-      // il pannello della fotocamera dell'SDK cambia solo i valori nel telefono:
-      // quando si chiude li mandiamo davvero agli occhiali e li ricordiamo
-      onDrawerChanged: (open) {
-        if (!open) _applyCameraDrawer();
-      },
       body: ListView(
         padding: const EdgeInsets.all(12),
         children: [
@@ -560,7 +621,7 @@ class HomePageState extends State<HomePage>
             child: ListTile(
               leading: Icon(glassesReady ? Icons.visibility : Icons.visibility_off),
               title: Text(_connectionLabel()),
-              subtitle: Text('${lens.modeLabel}\n${lens.lastTapInfo}'),
+              subtitle: Text('${lens.modeLabel} · ${lens.gestureHelp}\n${lens.lastTapInfo}'),
               isThreeLine: true,
               trailing: Text(settings.provider == LlmProvider.gemini ? 'Gemini' : 'Claude'),
             ),
@@ -648,7 +709,8 @@ class HomePageState extends State<HomePage>
         for (final n in [1, 2, 3])
           Padding(
             padding: const EdgeInsets.only(left: 8),
-            child: OutlinedButton(onPressed: () => lens.onTaps(n), child: Text('$n tap')),
+            child: OutlinedButton(
+                onPressed: () => lens.onTaps(n, source: 'app'), child: Text('$n tap')),
           ),
       ],
     );

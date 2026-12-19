@@ -29,8 +29,11 @@ class AppSettings {
   // LLM
   String prompt = promptPresets['Descrivi']!;
   LlmProvider provider = LlmProvider.gemini;
-  String geminiModel = 'gemini-3.1-flash-lite';
-  String claudeModel = 'claude-haiku-5-5';
+  // per i documenti servono modelli che leggano bene il testo piccolo
+  String geminiModel = 'gemini-3.8-flash';
+  String claudeModel = 'claude-sonnet-5-5';
+  bool twoPassReading = true; // prima trascrive il documento, poi risponde partendo dal testo
+  bool aiHighDetail = true; // Gemini: risoluzione massima delle immagini (più token, testo più leggibile)
   String geminiKey = '';
   String claudeKey = '';
 
@@ -46,14 +49,21 @@ class AppSettings {
   int posY = 1;
 
   // Comportamento
-  int tapWindowMs = 350; // finestra per contare i tap
+  int tapWindowMs = 450; // finestra per contare i tap (contati sugli occhiali)
+  bool simpleTaps = true; // 1 tap = scatta (il gesto più affidabile)
   int sleepSeconds = 15; // spegnimento display in lettura (0 = mai)
-  bool documentMode = true; // foto 720x720 qualità massima
-  bool enhancePhotos = true; // bianco e nero + contrasto + nitidezza prima dell'invio
-  double photoExposure = 0.3; // luminosità obiettivo dell'esposizione automatica (firmware nuovi)
-  int photoRotation = 0; // rotazione in più delle foto degli occhiali: 0, 90, 180, 270
-  int burstCount = 3; // scatti per foto in modalità documento: si tiene il più nitido
+  bool documentMode = true; // foto 720x720 qualità massima, raffica fusa, zone unite
+  bool enhancePhotos = true; // correzione luce, contrasto, ingrandimento, nitidezza
+  // Luminosità obiettivo dell'esposizione automatica (misurata prima della correzione
+  // gamma): 0.5 porta la carta a circa l'80% di bianco. L'SDK usa 0.1 (carta grigio scuro).
+  double photoExposure = 0.5;
+  int photoRotation = 0; // correzione in più, se le foto arrivassero storte: 0, 90, 180, 270
+  int burstCount = 2; // scatti per zona in modalità documento: fusi in uno
   bool pageScan = true; // documento: parte alta e bassa del sensore con un solo gesto
+
+  /// Versione del formato delle impostazioni salvate (per aggiornare i vecchi valori).
+  static const _currentVersion = 2;
+  int _version = _currentVersion;
 
   /// Colore del testo già scalato per l'intensità.
   int get effectiveColor {
@@ -81,7 +91,11 @@ class AppSettings {
         'areaHeight': areaHeight,
         'posX': posX,
         'posY': posY,
+        'version': _version,
         'tapWindowMs': tapWindowMs,
+        'simpleTaps': simpleTaps,
+        'twoPassReading': twoPassReading,
+        'aiHighDetail': aiHighDetail,
         'sleepSeconds': sleepSeconds,
         'documentMode': documentMode,
         'enhancePhotos': enhancePhotos,
@@ -105,7 +119,11 @@ class AppSettings {
     areaHeight = j['areaHeight'] ?? areaHeight;
     posX = j['posX'] ?? posX;
     posY = j['posY'] ?? posY;
+    _version = j['version'] ?? 1;
     tapWindowMs = j['tapWindowMs'] ?? tapWindowMs;
+    simpleTaps = j['simpleTaps'] ?? simpleTaps;
+    twoPassReading = j['twoPassReading'] ?? twoPassReading;
+    aiHighDetail = j['aiHighDetail'] ?? aiHighDetail;
     sleepSeconds = j['sleepSeconds'] ?? sleepSeconds;
     documentMode = j['documentMode'] ?? documentMode;
     enhancePhotos = j['enhancePhotos'] ?? enhancePhotos;
@@ -118,9 +136,11 @@ class AppSettings {
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefsKey);
+    var migrated = false;
     if (raw != null) {
       try {
         _fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        migrated = _migrate();
       } catch (_) {
         // impostazioni corrotte: si tengono i valori predefiniti
       }
@@ -128,6 +148,25 @@ class AppSettings {
     // le chiavi API stanno nel portachiavi del telefono, non nelle preferenze
     geminiKey = await _storage.read(key: 'gemini_key') ?? '';
     claudeKey = await _storage.read(key: 'claude_key') ?? '';
+    if (migrated) await save();
+  }
+
+  /// Aggiorna le impostazioni salvate dalle versioni precedenti dell'app.
+  bool _migrate() {
+    if (_version >= _currentVersion) return false;
+    if (_version < 2) {
+      // ora la rotazione del sensore è applicata dall'app: la vecchia correzione va azzerata
+      photoRotation = 0;
+      // il vecchio pannello della fotocamera poteva salvare valori estremi (fino a 1.0)
+      photoExposure = 0.5;
+      burstCount = 2;
+      if (tapWindowMs < 450) tapWindowMs = 450;
+      // modelli predefiniti precedenti -> modelli più adatti ai documenti
+      if (geminiModel == 'gemini-3.1-flash-lite') geminiModel = 'gemini-3.8-flash';
+      if (claudeModel == 'claude-haiku-5-5') claudeModel = 'claude-sonnet-5-5';
+    }
+    _version = _currentVersion;
+    return true;
   }
 
   Future<void> save() async {
