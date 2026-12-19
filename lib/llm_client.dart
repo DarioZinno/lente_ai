@@ -12,7 +12,8 @@ Rispondi in italiano, in testo semplice: niente markdown, niente asterischi, nie
 Sii conciso e vai dritto al punto. Usa frasi brevi.
 Le foto arrivano dalla piccola fotocamera degli occhiali: possono essere un po' sfocate,
 in bianco e nero, storte o ruotate di 90 gradi. Leggile con attenzione, ruotandole se serve.
-Se ci sono più foto, sono parti dello stesso documento nell'ordine in cui sono state scattate.
+Se ci sono più foto, sono parti dello stesso documento, di solito dall'alto in basso; due foto
+vicine possono sovrapporsi in parte: unisci il testo senza ripetere le righe doppie.
 Non indovinare mai parole o numeri: se una parola o una cifra non è sicura, scrivila seguita
 da (?), e se un pezzo è illeggibile scrivi [illeggibile]. Per numeri, dosi, date e valori
 medici sii particolarmente prudente.''';

@@ -15,7 +15,8 @@ final _log = Logger('LensController');
 /// Quello che il controller chiede agli occhiali (veri o simulati).
 abstract class LensIO {
   bool get glassesReady;
-  Future<Uint8List?> capturePhoto();
+  /// Una o più foto (pagina intera = parte alta e parte bassa del sensore).
+  Future<List<Uint8List>> capturePhotos();
   Future<void> showPage(LensPage page);
   Future<void> setDisplayOn(bool on);
   Future<void> clearDisplay();
@@ -135,9 +136,12 @@ class LensController extends ChangeNotifier {
     _busy = true;
     try {
       final sw = Stopwatch()..start();
-      final photo = await io.capturePhoto();
+      final photos = await io.capturePhotos();
       sw.stop();
-      if (photo != null) await addPhoto(photo, fromGlasses: true, took: sw.elapsed);
+      if (photos.isEmpty) lastError = 'Nessuna foto ricevuta dagli occhiali.';
+      for (final photo in photos) {
+        await addPhoto(photo, fromGlasses: true, took: sw.elapsed);
+      }
     } catch (e) {
       lastError = 'Scatto non riuscito: $e';
     } finally {

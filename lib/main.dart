@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -120,19 +121,43 @@ class HomePageState extends State<HomePage>
       !_fwBusy && frame != null && currentState == ApplicationState.running;
 
   @override
-  Future<Uint8List?> capturePhoto() async {
+  Future<List<Uint8List>> capturePhotos() async {
     // modalità documento: 720x720 alla qualità massima; altrimenti più leggera e veloce
     resolution = settings.documentMode ? 720 : 512;
     qualityIndex = settings.documentMode ? 4 : 2;
-    // per i documenti: piccola raffica e si tiene lo scatto più nitido (meno mosso)
-    final shots = settings.documentMode ? settings.burstCount.clamp(1, 3).toInt() : 1;
+    final burst = settings.documentMode ? settings.burstCount.clamp(1, 3).toInt() : 1;
+
+    // Pagina intera: il sensore è 1280x720 in verticale e la foto ne usa solo 720x720.
+    // Con pan -140 e +140 si prendono la parte alta e quella bassa del sensore
+    // (sovrapposte di 160 px) senza muovere la testa: quasi il doppio di area alla
+    // stessa nitidezza, quindi ci si può tenere più vicini al foglio.
+    final zones = settings.documentMode && settings.pageScan ? const [-140, 140] : const [0];
+    final photos = <Uint8List>[];
+    try {
+      for (final z in zones) {
+        pan = z;
+        final multi = zones.length > 1;
+        final best = await _bestShot(multi ? math.max(2, burst) : burst, dropFirst: multi);
+        if (best != null) photos.add(best);
+      }
+    } finally {
+      pan = 0;
+    }
+    return photos;
+  }
+
+  /// Scatta [shots] foto e tiene la più nitida (meno mossa). Con [dropFirst] la prima
+  /// viene scartata: dopo un cambio di zona il sensore può consegnare ancora il
+  /// fotogramma con la finestra vecchia.
+  Future<Uint8List?> _bestShot(int shots, {bool dropFirst = false}) async {
     Uint8List? best;
     var bestScore = -1.0;
     for (var i = 0; i < shots; i++) {
       final (bytes, _) = await capture().timeout(const Duration(seconds: 30));
+      if (dropFirst && i == 0) continue;
       if (shots == 1) return bytes;
       final score = await compute(photoSharpness, bytes);
-      _log.fine('scatto ${i + 1}/$shots: nitidezza ${score.toStringAsFixed(1)}');
+      _log.fine('scatto ${i + 1}/$shots (pan $pan): nitidezza ${score.toStringAsFixed(1)}');
       if (score > bestScore) {
         bestScore = score;
         best = bytes;

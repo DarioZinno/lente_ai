@@ -162,6 +162,14 @@ class _SettingsPageState extends State<SettingsPage> {
           const Text('Più alto = foto più chiare. Si applica alla prossima connessione '
               '(serve il firmware aggiornato).',
               style: TextStyle(fontSize: 12, color: Colors.white54)),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Pagina intera (2 zone per scatto)'),
+            subtitle: const Text('Con un solo gesto fotografa la parte alta e quella bassa '
+                'dell\'inquadratura: copre quasi il doppio, così puoi stare più vicino al foglio'),
+            value: s.pageScan,
+            onChanged: (v) => setState(() => s.pageScan = v),
+          ),
           _slider('Scatti per foto (tiene il più nitido)', s.burstCount.toDouble(), 1, 3, 2,
               (v) => v.round() == 1 ? '1 (più veloce)' : '${v.round()}', (v) => s.burstCount = v.round()),
           _slider('Rotazione delle foto degli occhiali', s.photoRotation.toDouble(), 0, 270, 3,

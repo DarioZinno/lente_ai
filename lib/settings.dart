@@ -53,6 +53,7 @@ class AppSettings {
   double photoExposure = 0.3; // luminosità obiettivo dell'esposizione automatica (firmware nuovi)
   int photoRotation = 0; // rotazione in più delle foto degli occhiali: 0, 90, 180, 270
   int burstCount = 3; // scatti per foto in modalità documento: si tiene il più nitido
+  bool pageScan = true; // documento: parte alta e bassa del sensore con un solo gesto
 
   /// Colore del testo già scalato per l'intensità.
   int get effectiveColor {
@@ -87,6 +88,7 @@ class AppSettings {
         'photoExposure': photoExposure,
         'photoRotation': photoRotation,
         'burstCount': burstCount,
+        'pageScan': pageScan,
       };
 
   void _fromJson(Map<String, dynamic> j) {
@@ -110,6 +112,7 @@ class AppSettings {
     photoExposure = (j['photoExposure'] ?? photoExposure).toDouble();
     photoRotation = j['photoRotation'] ?? photoRotation;
     burstCount = j['burstCount'] ?? burstCount;
+    pageScan = j['pageScan'] ?? pageScan;
   }
 
   Future<void> load() async {
