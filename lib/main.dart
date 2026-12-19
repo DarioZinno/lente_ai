@@ -451,6 +451,18 @@ class HomePageState extends State<HomePage>
     }
   }
 
+  Future<void> _applyCameraDrawer() async {
+    settings.photoExposure = exposure.clamp(0.05, 1.0).toDouble();
+    await settings.save();
+    if (!glassesReady || frame!.type != BrilliantDeviceType.frame) return;
+    try {
+      await sendExposureSettings();
+      _log.info('Esposizione inviata: target $exposure, shutter $shutterLimit, gain $analogGainLimit');
+    } catch (e) {
+      _log.warning('Impostazioni fotocamera non inviate: $e');
+    }
+  }
+
   /// Anteprima dell'ultima foto: serve a vedere com'è davvero l'immagine della fotocamera.
   Widget _lastPhotoCard() {
     final photo = lens.lastPhoto!;
@@ -511,6 +523,11 @@ class HomePageState extends State<HomePage>
         ],
       ),
       drawer: getCameraDrawer(),
+      // il pannello della fotocamera dell'SDK cambia solo i valori nel telefono:
+      // quando si chiude li mandiamo davvero agli occhiali e li ricordiamo
+      onDrawerChanged: (open) {
+        if (!open) _applyCameraDrawer();
+      },
       body: ListView(
         padding: const EdgeInsets.all(12),
         children: [
