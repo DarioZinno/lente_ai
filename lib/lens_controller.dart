@@ -5,8 +5,10 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 
+import 'archive.dart';
 import 'lens_renderer.dart';
 import 'llm_client.dart';
+import 'pdf_library.dart';
 import 'photo_processing.dart';
 import 'settings.dart';
 
@@ -49,10 +51,22 @@ class LensController extends ChangeNotifier {
   final LensIO io;
   final AppSettings settings;
 
-  LensController({required this.io, required this.settings});
+  /// Archivio delle foto e libreria dei PDF: stanno nel telefono.
+  final PhotoArchive archive;
+  final PdfLibrary pdfs;
+
+  LensController({
+    required this.io,
+    required this.settings,
+    required this.archive,
+    required this.pdfs,
+  });
 
   LensMode mode = LensMode.idle;
   final List<Uint8List> cart = [];
+
+  /// Per ogni foto del carrello, il suo id nell'archivio (null se non salvata).
+  final List<String?> _cartIds = [];
   List<List<String>> pages = [];
   int pageIndex = 0;
   String lastAnswer = '';
@@ -201,8 +215,8 @@ class LensController extends ChangeNotifier {
         return;
       }
       for (final jpeg in result.images) {
-        _addToCart(jpeg,
-            'occhiali · $shots scatti · ${(sw.elapsedMilliseconds / 1000).toStringAsFixed(1)} s'
+        await _addToCart(jpeg, 'occhiali',
+            '$shots scatti · ${(sw.elapsedMilliseconds / 1000).toStringAsFixed(1)} s'
             '${result.info.isNotEmpty ? ' · ${result.info}' : ''}'
             '${io.exposureInfo.isNotEmpty ? '\n${io.exposureInfo}' : ''}');
       }
@@ -215,23 +229,36 @@ class LensController extends ChangeNotifier {
     }
   }
 
-  /// Aggiunge al carrello una foto fatta col telefono o presa dalla galleria.
-  Future<void> addPhoto(Uint8List jpeg) async {
-    _addToCart(jpeg, 'telefono');
+  /// Aggiunge al carrello una foto fatta col telefono o presa dalla galleria, oppure una
+  /// foto dell'archivio ([archiveId]: non viene salvata una seconda volta).
+  Future<void> addPhoto(Uint8List jpeg, {String? archiveId}) async {
+    await _addToCart(jpeg, archiveId != null ? 'archivio' : 'telefono', '', archiveId: archiveId);
     notifyListeners();
     await _showLabel('FOTO ${cart.length}');
   }
 
-  void _addToCart(Uint8List jpeg, String source) {
+  /// Mette la foto nel carrello e la salva nell'archivio del telefono.
+  Future<void> _addToCart(Uint8List jpeg, String source, String info, {String? archiveId}) async {
     lastPhoto = jpeg;
-    lastPhotoInfo = '${(jpeg.length / 1024).toStringAsFixed(0)} KB · $source · ${_clock(DateTime.now())}';
+    lastPhotoInfo = '${(jpeg.length / 1024).toStringAsFixed(0)} KB · $source'
+        '${info.isNotEmpty && !info.startsWith('\n') ? ' · ' : ''}$info · ${_clock(DateTime.now())}';
     cart.add(jpeg);
+    _cartIds.add(archiveId);
     mode = LensMode.cart;
     lastError = null;
+    if (archiveId == null) {
+      final index = _cartIds.length - 1;
+      final id = await archive.add(jpeg, source: source, info: info);
+      // il carrello potrebbe essere cambiato nel frattempo (invio o foto tolta)
+      if (index < _cartIds.length && identical(cart[index], jpeg)) _cartIds[index] = id;
+    }
   }
 
   Future<void> _removeLast() async {
-    if (cart.isNotEmpty) cart.removeLast();
+    if (cart.isNotEmpty) {
+      cart.removeLast();
+      _cartIds.removeLast();
+    }
     if (cart.isEmpty) {
       mode = LensMode.idle;
       await _displayOff();
@@ -248,20 +275,27 @@ class LensController extends ChangeNotifier {
     if (cart.isEmpty) return;
     final id = ++_requestId;
     final photos = List<Uint8List>.from(cart);
+    final ids = _cartIds.whereType<String>().toList();
     cart.clear();
+    _cartIds.clear();
+    final prompt = settings.prompt;
     mode = LensMode.waiting;
     lastError = null;
     notifyListeners();
     await _showLabel('...');
 
     String text;
+    var ok = false;
     try {
-      text = await LlmClient.ask(settings: settings, prompt: settings.prompt, images: photos);
+      text = await LlmClient.ask(settings: settings, prompt: prompt, images: photos, library: pdfs);
+      ok = true;
     } catch (e) {
       text = 'Errore: $e';
       lastError = text;
     }
     if (id != _requestId) return; // annullata nel frattempo
+    // domanda e risposta restano nell'archivio, insieme alle foto
+    if (ok) unawaited(archive.addAnswer(ids, prompt, text));
 
     lastAnswer = text;
     pages = _renderer.paginate(text);

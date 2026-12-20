@@ -24,9 +24,22 @@ workflows:
           $PB -c "Add :NSBluetoothAlwaysUsageDescription string 'Serve per collegarsi agli occhiali Frame'" $PLIST || true
           $PB -c "Add :NSCameraUsageDescription string 'Serve per scattare foto dal telefono'" $PLIST || true
           $PB -c "Add :NSPhotoLibraryUsageDescription string 'Serve per scegliere foto dalla galleria'" $PLIST || true
+          $PB -c "Add :NSPhotoLibraryAddUsageDescription string 'Serve per salvare nel Rullino le foto dell archivio'" $PLIST || true
           $PB -c "Add :UIBackgroundModes array" $PLIST || true
           $PB -c "Add :UIBackgroundModes:0 string bluetooth-central" $PLIST || true
           $PB -c "Set :CFBundleDisplayName 'Lente AI'" $PLIST || true
+
+      - name: iOS minimo 13 (serve al salvataggio nel Rullino)
+        script: |
+          PBX=ios/Runner.xcodeproj/project.pbxproj
+          CUR=$(grep -m1 -o "IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*" $PBX | grep -o "[0-9.]*$" || true)
+          [ -z "$CUR" ] && CUR=99
+          echo "iOS minimo attuale: $CUR"
+          if awk "BEGIN{exit !($CUR < 13)}"; then
+            sed -i '' "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 13.0;/g" $PBX
+            if [ -f ios/Podfile ]; then sed -i '' "s/^# platform :ios, .*/platform :ios, '13.0'/" ios/Podfile; fi
+            echo "portato a 13.0"
+          fi
 
       - name: Scarica le dipendenze
         script: flutter pub get

@@ -15,8 +15,12 @@ import 'package:logging/logging.dart';
 import 'package:simple_brilliant_app/brilliant_vision_app.dart';
 import 'package:simple_brilliant_app/simple_brilliant_app.dart';
 
+import 'archive.dart';
+import 'archive_page.dart';
 import 'firmware_updater.dart';
 import 'lens_controller.dart';
+import 'pdf_library.dart';
+import 'pdf_page.dart';
 import 'lens_renderer.dart';
 import 'settings.dart';
 import 'settings_page.dart';
@@ -69,7 +73,10 @@ class HomePageState extends State<HomePage>
     with SimpleFrameAppState, BrilliantVisionAppState
     implements LensIO {
   final AppSettings settings = AppSettings();
-  late final LensController lens = LensController(io: this, settings: settings);
+  final PhotoArchive archive = PhotoArchive();
+  final PdfLibrary pdfs = PdfLibrary();
+  late final LensController lens =
+      LensController(io: this, settings: settings, archive: archive, pdfs: pdfs);
 
   StreamSubscription<int>? _tapSub;
   StreamSubscription<List<int>>? _aeSub;
@@ -118,6 +125,10 @@ class HomePageState extends State<HomePage>
 
   Future<void> _init() async {
     await settings.load();
+    // archivio delle foto e PDF: solo nel telefono
+    await archive.load();
+    await pdfs.load();
+    pdfs.addListener(_onLensChanged);
     if (mounted) setState(() => _loaded = true);
     // nel browser del PC si lavora solo col simulatore
     if (!kIsWeb) {
@@ -134,6 +145,7 @@ class HomePageState extends State<HomePage>
     HardwareKeyboard.instance.removeHandler(_onKey);
     _remoteTimer?.cancel();
     lens.removeListener(_onLensChanged);
+    pdfs.removeListener(_onLensChanged);
     lens.dispose();
     _tapSub?.cancel();
     _clickSub?.cancel();
@@ -430,6 +442,14 @@ class HomePageState extends State<HomePage>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  Future<void> _openArchive() => Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ArchivePage(archive: archive, lens: lens),
+      ));
+
+  Future<void> _openPdfs() => Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => PdfPage(library: pdfs, settings: settings),
+      ));
+
   Future<void> _openSettings() async {
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => SettingsPage(settings: settings)),
@@ -643,6 +663,14 @@ class HomePageState extends State<HomePage>
         title: const Text('Lente AI'),
         actions: [
           getBatteryWidget(),
+          IconButton(
+              icon: const Icon(Icons.photo_library_outlined),
+              tooltip: 'Archivio foto',
+              onPressed: _openArchive),
+          IconButton(
+              icon: const Icon(Icons.picture_as_pdf_outlined),
+              tooltip: 'PDF di riferimento',
+              onPressed: _openPdfs),
           IconButton(icon: const Icon(Icons.tune), tooltip: 'Impostazioni', onPressed: _openSettings),
         ],
       ),
@@ -795,6 +823,15 @@ class HomePageState extends State<HomePage>
         ),
         const SizedBox(height: 6),
         Text('Prompt: ${settings.prompt}', style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 6),
+        ActionChip(
+          avatar: Icon(pdfs.activeDocs.isEmpty ? Icons.picture_as_pdf_outlined : Icons.picture_as_pdf,
+              size: 18),
+          label: Text(pdfs.activeDocs.isEmpty
+              ? 'Nessun PDF di riferimento'
+              : 'PDF attivi: ${pdfs.activeDocs.length}'),
+          onPressed: _openPdfs,
+        ),
       ],
     );
   }

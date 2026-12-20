@@ -35,6 +35,12 @@ Se un tasto non è previsto, l'app lo scrive nella riga dell'ultimo gesto.
 - Sul telefono: si toglie il rumore "a righe" del sensore, gli scatti di ogni zona vengono allineati e fusi (meno rumore e meno blocchetti JPEG), le zone unite, la foto raddrizzata, la luce corretta (carta bianca, lettere nere), ingrandita e resa più nitida.
 - All'AI: con Gemini 3 le immagini vanno alla risoluzione massima; con la lettura in due passaggi l'AI prima trascrive e poi risponde partendo dal testo.
 
+## Archivio delle foto
+Ogni foto (dagli occhiali o dal telefono) viene salvata **solo nell'app**, nella sua cartella privata, insieme alle domande fatte e alle risposte. Dall'icona dell'archivio in alto: tocca una foto per aprirla, ingrandirla, salvarla nel Rullino, eliminarla o rifarci una domanda; tieni premuto per selezionarne più di una. Gli occhiali non salvano niente: le foto arrivano già al telefono.
+
+## PDF di riferimento
+Dall'icona PDF in alto si caricano PDF dall'app File: restano nell'app e quelli **attivi** vengono mandati all'AI insieme alle foto, che risponde basandosi su di essi e indica la fonte. Non servono per la sola trascrizione. Con Gemini ogni PDF si carica una volta (File API, vale 48 ore, poi si ricarica da solo); con Claude viaggia nella richiesta (al massimo 100 pagine in tutto). Agli occhiali arriva solo la risposta.
+
 ## Memoria degli occhiali
 Gli occhiali hanno circa 100 KB di memoria per l'app Lua, le librerie e la pagina mostrata (una pagina 600x360 a 1 bit sono 27 KB). Per questo lo script è corto, libera ogni messaggio appena letto e ogni pagina appena disegnata, e fa lavorare la raccolta della memoria più spesso. L'errore "not enough memory" sulla lente vuol dire che è finita.
 
@@ -45,6 +51,8 @@ assets/frame_app.lua    app che gira sugli occhiali (tap, scatto, display)
 lib/main.dart           schermata principale, collegamento con gli occhiali, telecomando
 lib/lens_controller.dart macchina a stati dei gesti
 lib/photo_processing.dart fusione degli scatti, unione delle zone, miglioramento dei documenti
+lib/archive.dart, lib/archive_page.dart  archivio delle foto con domande e risposte
+lib/pdf_library.dart, lib/pdf_page.dart  PDF di riferimento per l'AI
 lib/lens_renderer.dart  disegna il testo e lo divide in blocchi
 lib/llm_client.dart     chiamate a Gemini e Claude
 lib/settings*.dart      impostazioni e relativa schermata
