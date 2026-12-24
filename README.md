@@ -67,7 +67,7 @@ codemagic.yaml          build in cloud dell'app iOS
 3. **Gemini**: crea una chiave API su Google AI Studio (aistudio.google.com).
 
 ### 2. Carica il progetto su GitHub
-Il modo più semplice: nella pagina del repository, "Add file" → "Upload files", trascina **il contenuto** di questa cartella (anche la cartella `assets` e `lib`) e conferma.
+Il modo più semplice: nella pagina del repository, "Add file" → "Upload files", trascina **il contenuto** di questa cartella (anche le cartelle `assets` e `lib`) e conferma.
 
 ### 3. Compila in cloud
 1. Su Codemagic: "Add application" → GitHub → scegli `lente_ai`.
