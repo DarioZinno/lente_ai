@@ -43,14 +43,15 @@ class FirmwareStatus {
 /// Se qualcosa si interrompe il bootloader resta in attesa di un firmware valido:
 /// basta rilanciare l'aggiornamento, che riparte dal punto 2.
 class FirmwareUpdater {
-  Stream<FirmwareStatus> run(BrilliantDevice? connected) async* {
+  /// [knownId]: occhiali già confermati dall'utente, gli unici che si possono riavviare.
+  Stream<FirmwareStatus> run(BrilliantDevice? connected, {required String knownId}) async* {
     if (connected != null && connected.state == BrilliantConnectionState.connected) {
       yield const FirmwareStatus('Metto gli occhiali in modalità aggiornamento…');
       await _enterUpdateMode(connected);
     }
 
     yield const FirmwareStatus('Cerco gli occhiali in modalità aggiornamento ("Frame Update")…');
-    final bootloader = await _findBootloader();
+    final bootloader = await _findBootloader(connected?.uuid ?? knownId);
 
     yield const FirmwareStatus('Collegato al bootloader, preparo il trasferimento…', progress: 0);
     final dfu = BrilliantDfuDevice(
@@ -88,7 +89,8 @@ class FirmwareUpdater {
 
   /// Cerca il bootloader per al massimo 60 s. Se trova ancora gli occhiali in modalità
   /// normale (per esempio perché il comando non è arrivato), ripete frame.update() una volta.
-  Future<BrilliantDevice> _findBootloader() async {
+  /// La ricerca può trovare anche gli occhiali di altre persone: quelli si lasciano stare.
+  Future<BrilliantDevice> _findBootloader(String knownId) async {
     final deadline = DateTime.now().add(const Duration(seconds: 60));
     final asked = <String>{};
 
@@ -116,7 +118,14 @@ class FirmwareUpdater {
       final found = device!;
       if (found.state == BrilliantConnectionState.dfuConnected) return found;
 
-      final id = found.device.remoteId.str;
+      final id = found.uuid;
+      if (id != knownId) {
+        try {
+          await found.disconnect();
+        } catch (_) {}
+        await Future.delayed(const Duration(seconds: 2));
+        continue;
+      }
       if (asked.add(id)) {
         await _enterUpdateMode(found);
       } else {

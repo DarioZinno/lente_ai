@@ -1,6 +1,7 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import 'llm_client.dart';
 import 'pdf_library.dart';
 import 'settings.dart';
 
@@ -82,7 +83,15 @@ class _PdfPageState extends State<PdfPage> {
         ],
       ),
     );
-    if (ok == true) await lib.remove(d);
+    if (ok != true) return;
+    final uploaded = d.geminiFresh ? d.geminiUri : null;
+    await lib.remove(d);
+    if (uploaded == null) return;
+    try {
+      await LlmClient.deleteGeminiFile(widget.settings, uploaded);
+    } catch (_) {
+      _snack('PDF tolto dall\'app. La copia su Gemini non è stata cancellata: scade entro 48 ore.');
+    }
   }
 
   @override
@@ -117,7 +126,7 @@ class _PdfPageState extends State<PdfPage> {
                       style: const TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(height: 6),
                   Text(
-                      'I PDF restano nel telefono: agli occhiali arriva solo la risposta. '
+                      'I PDF attivi vengono inviati all\'AI scelta; agli occhiali arriva solo la risposta. '
                       'Non vengono usati per la sola trascrizione ("Trascrivi"). '
                       'Più pagine attive = risposta un po\' più lenta e più costosa: attiva solo '
                       'quelli che servono.',

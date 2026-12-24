@@ -61,6 +61,9 @@ class AppSettings {
   int burstCount = 2; // scatti per zona in modalità documento: fusi in uno
   bool pageScan = true; // documento: parte alta e bassa del sensore con un solo gesto
 
+  /// Occhiali confermati dall'utente (identificativo Bluetooth); vuoto = nessuno.
+  String glassesId = '';
+
   /// Versione del formato delle impostazioni salvate (per aggiornare i vecchi valori).
   static const _currentVersion = 3;
   int _version = _currentVersion;
@@ -103,6 +106,7 @@ class AppSettings {
         'photoRotation': photoRotation,
         'burstCount': burstCount,
         'pageScan': pageScan,
+        'glassesId': glassesId,
       };
 
   void _fromJson(Map<String, dynamic> j) {
@@ -131,6 +135,7 @@ class AppSettings {
     photoRotation = j['photoRotation'] ?? photoRotation;
     burstCount = j['burstCount'] ?? burstCount;
     pageScan = j['pageScan'] ?? pageScan;
+    glassesId = j['glassesId'] ?? glassesId;
   }
 
   Future<void> load() async {

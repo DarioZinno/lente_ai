@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:brilliant_ble/brilliant_device.dart';
+import 'package:brilliant_ble/brilliant_scanned_device.dart';
 import 'package:brilliant_msg/rx/click.dart';
 import 'package:brilliant_msg/rx/tap.dart';
 import 'package:brilliant_msg/tx/code.dart';
@@ -238,6 +239,44 @@ class HomePageState extends State<HomePage>
   }
 
   // ------------------------------------------------ ciclo di vita occhiali
+
+  /// L'SDK propone gli occhiali più vicini, di chiunque siano. Occhiali falsi potrebbero
+  /// mandare foto e tap e ricevere le risposte, anche quelle basate sui PDF: si chiede
+  /// conferma la prima volta e ogni volta che non sono quelli già confermati.
+  @override
+  Future<void> connectToScannedFrame(BrilliantScannedDevice device) async {
+    final id = device.device.remoteId.str;
+    if (id != settings.glassesId && !await _confirmGlasses(device.device.advName)) {
+      currentState = ApplicationState.disconnected;
+      if (mounted) setState(() {});
+      return;
+    }
+    await super.connectToScannedFrame(device);
+    if (currentState == ApplicationState.connected && id != settings.glassesId) {
+      settings.glassesId = id;
+      await settings.save();
+    }
+  }
+
+  Future<bool> _confirmGlasses(String name) async {
+    if (!mounted) return false;
+    final label = name.isEmpty ? 'senza nome' : '"$name"';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sono i tuoi occhiali?'),
+        content: Text(
+          '${settings.glassesId.isEmpty ? 'Trovati occhiali $label.' : 'Gli occhiali trovati ($label) non sono quelli usati finora.'}'
+          '\n\nCollegali solo se sono i tuoi: riceveranno le risposte dell\'AI.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Non collegare')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Collega')),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
 
   /// Lua ricorda gli script gia caricati (package.loaded) finche gli occhiali non si
   /// riavviano: senza questo, al secondo collegamento require("frame_app") non fa
@@ -570,7 +609,7 @@ class HomePageState extends State<HomePage>
 
     final connected = currentState != ApplicationState.disconnected ? frame : null;
     try {
-      await for (final s in FirmwareUpdater().run(connected)) {
+      await for (final s in FirmwareUpdater().run(connected, knownId: settings.glassesId)) {
         if (mounted) setState(() => _fwStatus = s);
       }
       if (mounted) {

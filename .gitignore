@@ -13,7 +13,7 @@ web/
 windows/
 linux/
 macos/
-test/
+test/widget_test.dart
 
 # output della build
 Payload/
